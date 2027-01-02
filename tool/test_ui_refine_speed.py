@@ -4,12 +4,14 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 from fastapi import HTTPException
 from agent.chat_session import ChatSession
+from common import errorlog
 
-from main import refactor, ui_adopt, ui_browser, ui_candidates, ui_improve, ui_mockups, ui_sessions, ui_variants
+from main import refactor, ui_adopt, ui_browser, ui_candidates, ui_improve, ui_mockups, ui_sessions, ui_variants, work
 
 
 def test_scope_keeps_legacy_and_pinned_requests():
@@ -326,6 +328,75 @@ def test_pool_never_shares_busy_session_and_invalidation_closes_it():
     assert first["chat"].closed and temporary["chat"].closed
     ui_sessions.release(key, same, {}, False)
     ui_sessions.release(key, temporary, {}, False)
+
+
+@pytest.fixture
+def pool_chat(monkeypatch):
+    monkeypatch.setattr(ui_sessions, "_slots", {})
+    monkeypatch.setattr(ui_sessions, "_temporary", [])
+
+    def add(cid, **anchors):
+        chat = SimpleNamespace(alive=True, close=Mock(), **anchors)
+        ui_sessions.acquire(("repo", "run", cid), lambda: chat)  # A second busy key gets a temporary slot.
+        return chat
+    return add
+
+
+def test_invalidate_path_only_closes_chats_anchored_in_tree(tmp_path, pool_chat):
+    tree, sibling = tmp_path / "ui-mock-1", tmp_path / "ui-mock-10"
+    matched = [pool_chat(1, repo=tree), pool_chat(1, verification=tree / "child"),
+               pool_chat(2, repo=sibling, verification=tree), pool_chat(2, repo=tree / "child")]
+    kept = [pool_chat(1, repo=sibling), pool_chat(3, repo=tmp_path), pool_chat(3)]
+    ui_sessions.invalidate_path(tree)
+    for chat in matched:
+        chat.close.assert_called_once_with()
+    for chat in kept:
+        chat.close.assert_not_called()
+    ui_sessions.invalidate("repo")
+    for chat in matched + kept:
+        chat.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("via", ["candidate", "path", "drop"])
+def test_ui_session_cleanup_logs_failures_and_reraises_first(tmp_path, pool_chat, via):
+    first = pool_chat(1, repo=tmp_path)
+    second = pool_chat(1, verification=tmp_path / "check")
+    last = pool_chat(1, repo=tmp_path)
+    first.close.side_effect = RuntimeError("first")
+    second.close.side_effect = OSError("second")
+    with patch.object(errorlog, "record") as record, pytest.raises(RuntimeError, match="first"):
+        if via == "candidate":
+            ui_sessions.invalidate("repo", "run", 1)
+        elif via == "path":
+            ui_sessions.invalidate_path(tmp_path)
+        else:
+            work.drop_sessions(tmp_path)
+    last.close.assert_called_once_with()
+    assert [call.args[1] for call in record.call_args_list] == [first.close.side_effect, second.close.side_effect]
+    if via != "candidate":
+        record.assert_any_call("ui-sessions-drop", first.close.side_effect, path=str(tmp_path))
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_remove_worktree_closes_pooled_chats_before_deletion(tmp_path, pool_chat, failure):
+    from test_main import _repo
+
+    assert ui_sessions.invalidate_path in work.DROPPING
+    repo = _repo(tmp_path)
+    tree = ui_mockups.bare_checkout(repo, tmp_path / "ui-mock-1", "HEAD")
+    observed = []
+
+    def close():
+        observed.append(tree.is_dir())
+        if failure:
+            raise RuntimeError("lease held")
+
+    pool_chat(1, repo=tree).close.side_effect = close
+    pool_chat(2, repo=tree / "child").close.side_effect = close
+    with patch.object(errorlog, "record"):
+        refactor.remove_worktree(repo, tree)
+    assert observed == [True, True]
+    assert tree.is_dir() == failure
 
 
 def test_batch_keeps_valid_unique_results_for_fallback():

@@ -150,7 +150,7 @@ def build_for_measurement(tree, port):
 
 
 @pytest.mark.parametrize("matches", [True, False])
-def test_measurement_only_case_runs_against_the_current_episode_before_approval(built_world, matches):  # noqa: F811
+def test_measurement_only_case_runs_against_the_current_episode_before_approval(built_world, matches, tmp_path, monkeypatch):  # noqa: F811
     from test_oneshot_build import RUNNER, TESTS, told
     tree, _ = built_world
     design = o()["design"]
@@ -160,12 +160,16 @@ def test_measurement_only_case_runs_against_the_current_episode_before_approval(
     body = ('    import json, os, pathlib, pytest, subprocess\n'
             '    if "ONESHOT_EVIDENCE_DIR" not in os.environ: pytest.skip("after total")\n'
             '    assert os.environ["ONESHOT_EPISODE"] == "total"\n'
+            '    assert json.loads(os.environ["ONESHOT_CONTRACT_PINS"]) == '
+            '[["test_budget", "test_a_month_lists_its_spendings", "test_budget.py"]]\n'
             '    assert os.environ["ONESHOT_EVIDENCE_HEAD"] == subprocess.check_output('
             '["git", "rev-parse", "HEAD"], text=True).strip()\n'
             '    data = pathlib.Path(os.environ["ONESHOT_EVIDENCE_DIR"]) / "report.json"\n'
             '    assert json.loads(data.read_text())["metrics"]["total_ok"]\n'
             f'    assert {matches!r}, "candidate evidence mismatch"\n')
-    write(tree, "test_budget.py", TESTS.replace("    from app import month", body + "    from app import month"))
+    unrelated = '    import os\n    assert "ONESHOT_EVIDENCE_DIR" not in os.environ, "unrelated case ran"\n'
+    tests = TESTS.replace("    from app import add", unrelated + "    from app import add")
+    write(tree, "test_budget.py", tests.replace("    from app import month", body + "    from app import month"))
     check(tree, told(command=RUNNER + " -o junit_family=xunit1"))
     assert o()["stage"] == "build"
     write(tree, "app.py", APP)
@@ -178,9 +182,15 @@ def test_measurement_only_case_runs_against_the_current_episode_before_approval(
     built = o()["built_head"]
     oneshot_spec.saved("budget", oneshot={"working": None, "pr1": {"head": built}})
     measure.give("budget", "M1", measure.Value(value="url", head=built, env="BUDGET_URL", kind="text"))
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "profiles")
+    monkeypatch.setattr(gpu_profile, "owned", lambda roots: [{"pid": 1}])
+    monkeypatch.setattr(gpu_profile, "modules", lambda pid: ["kernel32.dll"])
+    monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: 2 ** 30)
+    monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: {})
     measure.measure("budget", "auto")
     run = o()["measures"][-1]
     assert run["episodes"][0]["contracts_passed"] is matches
+    assert bool(list(gpu_profile.folder("budget", "measure.total").glob("*.json"))) is matches
     if matches:
         assert run["status"] == "passed" and measure.next_mode(o()) == "owner"
         only_skipped = {**run, "episodes": []}
@@ -214,6 +224,8 @@ def test_only_server_smoke_uses_the_measurement_key_instead_of_host_keys(at_meas
     write(tree, "smoke.py", '''import os
 assert os.environ["GEMINI_API_KEY"] == "AQ.synthetic-replacement"
 assert "GOOGLE_API_KEY" not in os.environ
+assert os.environ["BUDGET_URL"] == "https://example.test/smoke"
+print(os.environ["BUDGET_URL"])
 ''')
     git(tree, "commit", "-am", "check the key supplied to smoke")
     oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build", "built_head": None})
@@ -225,12 +237,28 @@ assert "GOOGLE_API_KEY" not in os.environ
     assert gate is not None and not {gemini, google}.intersection(gate)
     assert oneshot_needs.server_only({gemini}, plan["inputs"]) == {google}
     assert not oneshot_needs.server_only({gemini, google}, plan["inputs"])
+    text = measure.Value(head=git(tree, "rev-parse", "HEAD"), env="BUDGET_URL", kind="text",
+                         value="https://example.test/smoke")
+    with pytest.raises(HTTPException) as active:
+        measure.give("budget", "M1", text)
+    assert active.value.status_code == 409
+    oneshot_spec.saved("budget", oneshot={"working": None, "stopped": {"reason": "block", "detail": "input"}})
+    with pytest.raises(HTTPException) as stale:
+        measure.give("budget", "M1", text.model_copy(update={"head": "0" * 40}))
+    assert stale.value.status_code == 409
+    view = measure.give("budget", "M1", text)
+    assert view["measure"]["plan"]["inputs"][0]["given"] and view["stopped"] and not view.get("working")
+    assert measure.env_of(spec(), plan)[0][text.env] == text.value
     turn = Turn()
     assert oneshot_smoke.smoked(tree, turn, spec()) == ""
     stage, = measure.shown(spec())["measure"]["smoke_status"]
     assert stage["verified"] and stage["cached"]
     assert "M3" in str(turn.events) and value not in str(turn.events)
     assert "server-only" in measure.oneshot_build.build_text(spec())
+    assert text.value not in str(turn.events)
+    view = measure.take_back("budget", "M1", text.head, text.env, text.kind)
+    assert not view["measure"]["plan"]["inputs"][0]["given"]
+    assert not view["measure"]["smoke_status"][0]["cached"]
 
 
 def test_live_key_replacement_restarts_the_blocked_smoke_and_measurement(at_measure):
@@ -370,6 +398,78 @@ def test_replacing_the_maintenance_target_allows_retrying_the_stopped_build(at_m
     assert o()["working"] == "build" and not o()["stopped"]
 
 
+@pytest.mark.parametrize("approve", [True, False])
+def test_owner_can_decide_on_the_complete_automated_pass_without_another_launch(at_measure, approve):
+    tree, sent = at_measure
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    del plan["clips"], plan["listen"]
+    write(tree, ".wiki/measure.json", json.dumps(plan, ensure_ascii=False))
+    write(tree, "measure.py", "\n".join(line for line in SCRIPT.splitlines() if not line.startswith('(out / "clips"')))
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "automated checks only")
+    oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build"})
+    check(tree, "만들었다.\n" + report())
+    oneshot_spec.saved("budget", oneshot={"working": None})
+    given()
+    measure.measure("budget")
+    view = measure.shown(spec())["measure"]
+    run, = view["runs"]
+    assert view["next"] == "decide" and view["tracks"][0]["owner_total"] == 0
+    assert run["mode"] == "auto" and run["status"] == "passed" and not run.get("owner")
+    assert measure.next_mode(o()) == "owner"  # a manual rerun is still available
+    with patch.object(measure, "planned", return_value={**view["plan"], "clips": True}), \
+            pytest.raises(HTTPException, match="판정할 실측이 없다"):
+        measure.decide("budget", measure.Decision(head=run["head"], n=run["n"], approve=approve))
+    with pytest.raises(HTTPException, match="판정할 실측이 없다"):
+        measure.decide("budget", measure.Decision(head=run["head"], n=run["n"] + 1, approve=approve))
+    with patch.object(measure, "commented", return_value=""), patch("main.oneshot_review.begin") as review, \
+            patch.object(measure.product, "started", side_effect=AssertionError("unexpected second launch")):
+        measure.decide("budget", measure.Decision(head=run["head"], n=run["n"], approve=approve, note="결과 확인"))
+    decided, = o()["measures"]
+    assert decided["owner"]["approve"] is approve and decided["mode"] == "auto" and decided["metrics"] == run["metrics"]
+    if approve:
+        review.assert_called_once_with("budget")
+        assert o()["stage"] == "review" and measure.measured(o(), run["head"]) == decided
+    else:
+        review.assert_not_called()
+        assert o()["working"] == "build" and "결과 확인" in sent[-1][2]
+
+
+def test_direct_verdict_requires_current_complete_evidence_and_no_live_owner_actions():
+    plan = measure_plan(8123)
+    run = {"n": 1, "head": "h", "mode": "auto", "status": "passed", "episodes": [{"id": "total", "ok": True}],
+           "metrics": [{"id": "total_ok", "ok": True}]}
+    state = {"built_head": "h", "measures": [run]}
+    assert measure.next_step(state, plan) == "decide"
+    for item in ({"person": True}, {"cost_tier": "owner"}):
+        assert measure.next_step(state, {**plan, "metrics": [{**plan["metrics"][0], **item}]}) == "owner"
+    for item in ({"during": [{}]}, {"clips": True}, {"listen": {"output": "audio"}}, {"watch": {"output": "video"}}):
+        assert measure.next_step(state, {**plan, **item}) == "owner"
+    for item in ({"listen": {"output": "audio"}}, {"evaluation": {"gate": "owner"}}, {"evaluation": {"gate": "ai_owner"}}):
+        assert measure.next_step(state, {**plan, "episodes": [{**plan["episodes"][0], **item}]}) == "owner"
+    for item in ({"head": "old"}, {"status": "stale"}, {"status": "episodes"}, {"partial": True}, {"code": 1},
+                 {"violations": ["bad"]}, {"clips": ["clip.wav"]}, {"episodes": []}, {"metrics": []},
+                 {"episodes": [{"id": "total", "ok": False}]}, {"metrics": [{"id": "total_ok", "ok": False}]}):
+        assert measure.next_step({**state, "measures": [{**run, **item}]}, plan) != "decide"
+    assert measure.next_step({**state, "measure_restart_after": 1}, plan) != "decide"
+
+
+def test_direct_verdict_for_silent_text_only_plan_requires_no_actual_media(plan_only):
+    tree, plan, s = plan_only
+    plan = measure.checked({**plan, "clips": True, "listen": {"silent": "글만 출력한다"},
+                            "watch": {"no_video": "영상이 없다"}}, s, tree)
+    run = {"n": 1, "head": "h", "mode": "auto", "status": "passed", "clips": [],
+           "episodes": [{"id": "total", "ok": True}], "metrics": [{"id": "total_ok", "ok": True}]}
+    state = {"built_head": "h", "measures": [run]}
+    assert measure.next_step(state, plan) == "decide"
+    for key, output in (("listen", "listen/audio.mp3"), ("watch", "watch/video.mp4")):
+        assert measure.next_step(state, {**plan, key: {"output": output}}) == "owner"
+        other = {k: v for k, v in plan.items() if k != key}
+        assert measure.next_step(state, other) == "owner"
+        assert measure.next_step(state, {**other, "clips": False}) == "decide"
+    assert measure.next_step({**state, "measures": [{**run, "clips": ["audio.wav"]}]}, plan) == "owner"
+
+
 def test_review_repair_requires_a_fresh_auto_pass_but_no_second_owner_round(at_measure):
     from main import oneshot_review
     tree, _ = at_measure
@@ -487,6 +587,84 @@ def test_resources_refuse_bad_and_impossible_values(plan_only, monkeypatch):
         assert measure.checked(trial, s, tree)["resources"] == {"compute": "unknown", **good}
 
 
+def test_measurement_requires_every_actual_episode_to_qualify_for_cpu_admission(tmp_path, monkeypatch):
+    from main import oneshot_measure_episodes as episodes
+
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "profiles")
+    monkeypatch.setattr(gpu_profile, "owned", lambda roots: [{"pid": 1}])
+    monkeypatch.setattr(gpu_profile, "modules", lambda pid: ["kernel32.dll"])
+    monkeypatch.setattr(gpu_profile.machine, "resident_ram", lambda pid: 2 ** 30)
+    monkeypatch.setattr(gpu_profile.machine, "dedicated_usage", lambda: {})
+    env = {"ONESHOT_MEASURE": "auto"}
+    plan = {"serve": {"command": "serve"}, "measure": {"command": "check {out}"},
+            "episodes": [{"id": "first"}, {"id": "second", "listen": {}}]}
+    tree = tmp_path / "tree"
+    tree.mkdir()
+
+    def request(head, how="auto"):
+        return measure._measure_request(plan, plan["episodes"], "demo", head, tree, env,
+                                        {"built_head": head}, how, None)
+
+    assert not request("a").cpu_probe
+    prod = gpu_profile.product(plan, "a", tree=str(tree), env=env)
+    gpu_profile.Watch("demo", "serve", prod).stop(bounded=True)
+    for e in plan["episodes"]:
+        assert request("b").compute == "unknown" and not request("b").cpu_probe
+        launch = episodes.episode_env("demo", plan, e, env, tmp_path / "output", "a")
+        key = episodes.episode_key(plan, {"built_head": "a"}, e, str(tree), launch)
+        gpu_profile.Watch("demo", f"measure.{e['id']}", key).stop(bounded=True)
+    assert request("a").compute == "none"
+    assert request("b").compute == "none" and not request("b").cpu_probe
+    assert request("b").ram_peak_gb == 2 * gpu_profile.budget(1)
+    assert request("b", "owner").compute == "unknown" and request("b", "owner").cpu_probe
+    assert request("a", "owner").compute == "none"
+    plan["measure"]["command"] = "changed {out}"
+    assert request("b").compute == "unknown" and not request("b").cpu_probe
+    plan["measure"]["command"] = "check {out}"
+    plan["episodes"][1]["resources"] = {"compute": "exclusive"}
+    assert request("b").compute == "exclusive" and not request("b").cpu_probe
+
+
+def test_rebuilt_desktop_and_episode_keep_only_the_monitored_budget(tmp_path, monkeypatch):
+    from main import oneshot_measure_episodes as episodes
+
+    monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "profiles")
+    tree = tmp_path / "project"
+    tree.mkdir()
+    binary, lock = tree / "viewer.exe", tree / "Cargo.lock"
+    binary.write_bytes(b"MZ1")
+    lock.write_text("graphics", encoding="utf-8")
+    episode = {"id": "core"}
+    plan = {"app": {"run": {"program": binary.name}}, "measure": {"command": "check {out}"}, "episodes": [episode]}
+
+    def keys(head):
+        env = episodes.episode_env("demo", plan, episode, {}, tree, head)
+        return (gpu_profile.product(plan, head, tree=str(tree)),
+                episodes.episode_key(plan, {"built_head": head}, episode, str(tree), env))
+
+    def request(head):
+        return measure._measure_request(plan, [episode], "demo", head, tree, {}, {"built_head": head}, "auto", None)
+
+    original = keys("a")
+    assert not request("a").cpu_probe
+    for phase, fp in zip(("serve", "measure.core"), original):
+        gpu_profile.save({"repo": "demo", "phase": phase, "fingerprint": fp, "compute": "none",
+                          "ram_peak_gb": 1, "vram_peak_gb": 0.32, "measured": {"vram_gb": 0.056, "samples": 3}})
+    binary.write_bytes(b"MZ-rebuilt")
+    for head in ("a", "b"):
+        for old, new in zip(original, keys(head)):
+            assert old != new and gpu_profile.runtime_key(old) == gpu_profile.runtime_key(new)
+        req = request(head)
+        assert req.cpu_probe and req.compute == "unknown" and req.vram_peak_gb == 0.64
+    episode["resources"] = {"vram_peak_gb": 0.2}
+    assert not request("b").cpu_probe
+    del episode["resources"]
+    lock.write_text("other graphics", encoding="utf-8")
+    assert not request("b").cpu_probe
+    plan["app"]["run"]["args"] = ["--device=cuda"]
+    assert not any(gpu_profile.CPU_KEY.fullmatch(key) for key in keys("b"))
+
+
 def test_a_workload_profile_is_promoted_invalidated_and_downgraded(tmp_path, monkeypatch):
     monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
     monkeypatch.setattr(gpu_profile, "INTERVAL", 0.01)
@@ -507,16 +685,18 @@ def test_a_workload_profile_is_promoted_invalidated_and_downgraded(tmp_path, mon
         return prof
 
     # Unprofiled: a declaration cannot admit non-exclusive work, and the bounded clean run is promoted.
-    assert gpu_profile.request({"compute": "none"}, "budget", "serve", "fp1").compute == "unknown"
-    run("fp1")
-    profile = gpu_profile.load("budget", "serve", "fp1")
+    fp = gpu_profile.fingerprint(command="serve", head="a")
+    assert gpu_profile.request({"compute": "none"}, "budget", "serve", fp).compute == "unknown"
+    run(fp)
+    profile = gpu_profile.load("budget", "serve", fp)
     assert profile["compute"] == "none" and profile["measured"]["ram_gb"] == 2.0
     assert profile["ram_peak_gb"] == gpu_profile.budget(2.0) and profile["vram_peak_gb"] == gpu_profile.budget(0.5)
-    kept = gpu_profile.path("budget", "serve", "fp1")
+    kept = gpu_profile.path("budget", "serve", fp)
     assert kept.is_relative_to(tmp_path / "raw") and "artifacts" not in kept.parts
-    request = gpu_profile.request({"compute": "none", "ram_gb": 4, "cpu_slots": 2}, "budget", "serve", "fp1")
+    request = gpu_profile.request({"compute": "none", "ram_gb": 4, "cpu_slots": 2}, "budget", "serve", fp)
+    assert request.cpu_probe
     assert (request.compute, request.ram_gb, request.ram_peak_gb, request.vram_peak_gb, request.cpu) == (
-        "none", 4, profile["ram_peak_gb"], profile["vram_peak_gb"], 2)
+        "unknown", 4, profile["ram_peak_gb"], profile["vram_peak_gb"], 2)
     # An unbounded run is never promoted, and a changed fingerprint invalidates the older profile.
     run("fp2", bounded=False)
     assert gpu_profile.load("budget", "serve", "fp2") is None
@@ -542,13 +722,14 @@ def test_an_existing_plan_qualifies_on_the_hosts_own_verified_profile(tmp_path, 
     """A plan that declares nothing, or only a RAM floor, still gets the verified profile's budgets."""
 
     monkeypatch.setattr(gpu_profile, "ROOT", tmp_path / "raw" / "profiles")
-    gpu_profile.save({"repo": "budget", "phase": "serve", "fingerprint": "fp", "compute": "none",
-                      "ram_peak_gb": 3.0, "vram_peak_gb": 1.0, "measured": {}, "at": 0, "mismatch": None})
+    fp = gpu_profile.fingerprint(command="serve", head="a")
+    gpu_profile.save({"repo": "budget", "phase": "serve", "fingerprint": fp, "compute": "none",
+                      "ram_peak_gb": 3.0, "vram_peak_gb": 1.0, "measured": {"samples": 2, "vram_gb": 0.6}})
     for resources in ({}, {"ram_gb": 4}, {"ram_gb": 4, "cpu_slots": 2}, {"compute": "unknown"},
                       {"compute": "none"}):
-        request = gpu_profile.request(resources, "budget", "serve", "fp")
-        assert (request.compute, request.ram_peak_gb, request.vram_peak_gb) == ("none", 3.0, 1.0)
-    assert gpu_profile.request({"compute": "exclusive"}, "budget", "serve", "fp").compute == "exclusive"
+        request = gpu_profile.request(resources, "budget", "serve", fp)
+        assert request.cpu_probe and (request.compute, request.ram_peak_gb, request.vram_peak_gb) == ("unknown", 3.0, 1.0)
+    assert gpu_profile.request({"compute": "exclusive"}, "budget", "serve", fp).compute == "exclusive"
     assert gpu_profile.request({}, "budget", "serve", "elsewhere").compute == "unknown"
 
 
@@ -600,13 +781,13 @@ def test_a_workload_fingerprint_covers_installed_dependencies_tools_and_the_buil
     assert first == gpu_profile.product(plan, "head", tree=str(tree))
     (site / "bravo-2.0.dist-info").mkdir()   # another package downloaded at the same HEAD
     second = gpu_profile.product(plan, "head", tree=str(tree))
-    assert second != first
+    assert gpu_profile.runtime_key(second) != gpu_profile.runtime_key(first)
     (tree / "bin" / "app.exe").write_bytes(b"MZ" + b"1" * 40)   # the program rebuilt at the same HEAD
     third = gpu_profile.product(plan, "head", tree=str(tree))
     assert third != second
     (tree / "requirements.txt").write_text("alpha==1.0\nbravo==2.0\n", encoding="utf-8")
     fourth = gpu_profile.product(plan, "head", tree=str(tree))
-    assert fourth != third
+    assert gpu_profile.runtime_key(fourth) != gpu_profile.runtime_key(third)
     tool = tmp_path / "tools" / "worker.exe"
     tool.parent.mkdir()
     tool.write_bytes(b"MZ" + b"0" * 4)
@@ -614,7 +795,8 @@ def test_a_workload_fingerprint_covers_installed_dependencies_tools_and_the_buil
     assert with_tool == gpu_profile.fingerprint(command="run", head="head", tree=str(tree), tools=[str(tool)])
     assert with_tool != gpu_profile.fingerprint(command="run", head="head", tree=str(tree))
     tool.write_bytes(b"MZ" + b"9" * 12)   # the resolved tool replaced at the same HEAD
-    assert with_tool != gpu_profile.fingerprint(command="run", head="head", tree=str(tree), tools=[str(tool)])
+    replaced = gpu_profile.fingerprint(command="run", head="head", tree=str(tree), tools=[str(tool)])
+    assert gpu_profile.runtime_key(with_tool) != gpu_profile.runtime_key(replaced)
     assert gpu_profile.tools({"toolpaths": {"paths": {"ffmpeg": str(tool)}}}) == [str(tool)]
 
 
@@ -685,11 +867,12 @@ def test_an_episode_script_defers_its_profile_until_the_episode_is_complete(tmp_
 
         profiles = run("fp1")
         assert len(profiles) == 1 and gpu_profile.load("budget", "measure.E1", "fp1") is None   # still pending
-        profiles[0].confirm()
+        episodes.decide_profiles(profiles, True)
         assert gpu_profile.load("budget", "measure.E1", "fp1")["compute"] == "none"
         dropped = run("fp2")   # an episode the caller finds incomplete leaves nothing behind
-        dropped[0].drop()
+        episodes.decide_profiles(dropped, False)
         assert gpu_profile.load("budget", "measure.E1", "fp2") is None
+        assert gpu_profile.verified("budget", "measure.E1", "fp1")
     finally:
         child.wait(15)
 
@@ -868,6 +1051,19 @@ def test_partial_rerun_keeps_prior_tracks_latest_passes():
     video, live = evaluation_view({"stage": "measure", "measures": runs}, plan, None)["tracks"]
     assert video["status"] == "approved" and video["metrics_passed"] == 2
     assert video["free_passed"] == video["paid_passed"] == live["metrics_passed"] == 1
+
+
+def test_owner_decision_stays_on_the_only_measured_track():
+    plan = {"episodes": [{"id": key, "what": key, "minutes": 1, "metrics": [key]} for key in ("first", "last")],
+            "metrics": [{"id": key, "cost_tier": "free_local"} for key in ("first", "last")]}
+    run = {"head": "a", "status": "owner", "episodes": [{"id": "last"}], "metrics": [{"id": "last", "ok": True}]}
+    o = {"stage": "measure", "built_head": "a", "measures": [run]}
+    assert [t["status"] for t in evaluation_view(o, plan, None)["tracks"]] == ["queued", "needs_owner"]
+    run.update(status="passed", owner={"approve": True})
+    o.update(stage="review", working="review")
+    first, last = evaluation_view(o, plan, None)["tracks"]
+    assert (first["status"], first["metrics_passed"]) == ("queued", 0)
+    assert (last["status"], last["approved_head"]) == ("approved", "a")
 
 
 def test_ordered_tracks_follow_the_running_approval_and_preserve_prior_approval():
@@ -1080,6 +1276,64 @@ metrics = {"total_ok": True} if episode == "first" else {episode + "_ok": live}
 '''
 
 
+def test_report_validates_latency_and_masks_scenario_evidence(tmp_path):
+    from main.oneshot_kept import measured_text
+
+    ep = {"id": "core", "what": "응답", "metrics": ["ok"], "minutes": 1, "max_step_seconds": 2}
+    for bad in (0, -1, True, None, "1", math.inf, math.nan):
+        with pytest.raises(ValueError, match="max_step_seconds"):
+            oneshot_measure_plan.episodes_of([{**ep, "max_step_seconds": bad}], ["ok"])
+    plan = {"episodes": oneshot_measure_plan.episodes_of([ep], ["ok"]),
+            "metrics": [{"id": "ok", "pass": {"op": "==", "value": True}}]}
+
+    def read(**extra):
+        write(tmp_path, "report.json", json.dumps({"metrics": {"ok": True}, **extra}))
+        return oneshot_measure_plan.report_of(tmp_path, plan, {"private": "[key]", "1324": "[pin]"})
+
+    assert read()["violations"][0]["kind"] == "contract"
+    for bad in (-1, True, None, "2", math.inf, math.nan, 1324):
+        assert "error" in read(timings={"a": bad})
+    assert "error" in read(timings={"a": 2}, violations=[{}])
+    for stop in ({"input_error": {"input": "M2", "why": "invalid"}}, {"error": "failed"}):
+        violation = read(**stop, timings={"a": 3}, violations=["pollution"])
+        assert violation["error"] and "input_error" not in violation
+        assert violation["violations"][0] == "pollution" and violation["violations"][1]["kind"] == "latency"
+    ok = read(timings={"private": 2, "b": 0}, violations=[])
+    assert ok["timings"] == {"[key]": 2, "b": 0} and "error" not in ok
+    record = {**ok, "mode": "owner", "head": "h", "status": "owner", "owner": {"approve": True}}
+    assert '"timings"' in measured_text({"measures": [record]}, "h")
+    bad = read(timings={"private": 3}, violations=["private", {
+        "scenario": "private", "kind": "pollution", "detail": "private"}])
+    assert bad["error"] and bad["metrics"][0]["ok"] and "private" not in str(bad)
+    assert len(bad["violations"]) == 3 and bad["violations"][-1]["kind"] == "latency"
+
+
+def test_real_episodes_reject_violations_and_latency_despite_passing_metrics(at_measure):
+    tree, sent = at_measure
+    write(tree, "measure.py", EPISODES.replace('"metrics": metrics,', '''
+        "metrics": metrics, "timings": {"query": 2.5},
+        "violations": (["recall_collapse"] if episode == "second" else []),'''))
+    plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
+    plan["metrics"].append({"id": "second_ok", "what": "두 번째", "requirements": ["R1"], "pass": {"op": "==", "value": True}})
+    plan["episodes"] = [{"id": "first", "what": "첫째", "metrics": ["total_ok"], "minutes": 1, "max_step_seconds": 3},
+                        {"id": "second", "what": "둘째", "metrics": ["second_ok"], "minutes": 1, "max_step_seconds": 2}]
+    write(tree, ".wiki/measure.json", json.dumps(debugging(plan), ensure_ascii=False))
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "measure every step")
+    oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build"})
+    check(tree, "만들었다.\n" + report())
+    oneshot_spec.saved("budget", oneshot={"working": None})
+    given()
+    measure.measure("budget")
+    run = o()["measures"][-1]
+    assert run["status"] == "failed" and run["episode"] == "second" and all(m["ok"] for m in run["metrics"])
+    assert run["timings"] == {"first.query": 2.5, "second.query": 2.5}
+    assert run["timing_limits"] == {"first.query": 3, "second.query": 2}
+    assert measure.rrsi.measured_score(run)["worst_latency_ratio"] == 1.25
+    assert run["violations"][0] == "recall_collapse" and run["violations"][1]["kind"] == "latency"
+    assert all(key in sent[-1][2] for key in ("recall_collapse", "max_step_seconds", "second.query"))
+
+
 def test_a_failed_episode_stops_there_the_next_measurement_starts_from_it_and_a_whole_pass_follows(at_measure):
     tree, sent = at_measure   # the owner, 2026-12-01: fix the failed episode and run again from it, never all of it
     write(tree, "measure.py", EPISODES)
@@ -1266,6 +1520,7 @@ def test_approved_checkpoint_restart_keeps_failure_and_rechecks_fresh_evidence(a
         assert not (folder / "proof.txt").exists()
         assert {p.stem for p in (folder / "clips").glob("*.wav")} == set(ids)
         assert evidence["ONESHOT_EPISODE"] == "food" and evidence["ONESHOT_EVIDENCE_HEAD"] == head
+        assert json.loads(evidence["ONESHOT_CONTRACT_PINS"]) == [list(pin)]
         return [(*pin, "failed")]
 
     with patch.object(measure.oneshot_build, "junit", check_fresh):
@@ -1833,7 +2088,7 @@ def test_a_result_set_aside_when_its_inputs_change_or_the_tree_moves_never_stran
     measure.measure("budget", "owner")
     assert o()["measures"][-1]["status"] == "owner"
     shown = oneshot_needs.forget("budget", ENV)   # the general route that removes a secret at any stage
-    assert o()["measures"][-1]["status"] == "stale" and shown["oneshot"]["measures"][-1]["status"] == "stale"
+    assert o()["measures"][-1]["status"] == "stale" and shown["measure"]["runs"][-1]["status"] == "stale"
     gate = measure.specs.gate
 
     def refused(*args, **kwargs):   # a removal refused while the script runs changes nothing it ran with

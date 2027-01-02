@@ -802,6 +802,11 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             elif self.verification is not None:
                 params["config"].update({"sandbox_workspace_write.writable_roots": [str(self.verification)],
                                          "sandbox_workspace_write.network_access": True})
+        elif self.write and self._coding_env.get("WIKI_AGENT_ROLE") == "build" and "ONESHOT_LISTEN_PYTHON" in self._coding_env:
+            # Constrain only the copy retained in this OneShot thread. Respect an explicit user limit.
+            config = self._call("config/read", {"cwd": str(self.repo), "includeLayers": False})["config"]
+            if config.get("tool_output_token_limit") is None:
+                params["config"] = {"tool_output_token_limit": 4096}
         result = None
         if self._resume:
             try:
@@ -1568,6 +1573,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     continue
                 else:
                     stall_meta = self._cli_stall_meta()
+                    if any(used.values()):
+                        stall_meta.update(tokens=used, tokens_partial=True)
                     self.close()
                     yield Event("error", f"{deadline:.0f}초 안에 답이 없다.", stall_meta)
                     return
@@ -1585,7 +1592,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 self._check_exec_options(first_event)
                 err = "".join(self._stderr)[-800:]
                 self.close()
-                yield Event("error", f"프로세스가 닫혔다. {err}".strip())
+                yield Event("error", f"프로세스가 닫혔다. {err}".strip(),
+                            {"tokens": used, "tokens_partial": True} if any(used.values()) else {})
                 return
             first_event = False
 
@@ -1956,7 +1964,8 @@ def explain(answer: str, model: str = deepseek.CLAUDE_DEFAULT, effort: str = "",
     yield from oneshot("chat-explain.md", {"source_answer": answer}, model, effort, halt)
 
 
-def oneshot(prompt: str, payload: dict, model: str = deepseek.CLAUDE_DEFAULT, effort: str = "", halt: threading.Event | None = None):
+def oneshot(prompt: str, payload: dict, model: str = deepseek.CLAUDE_DEFAULT, effort: str = "",
+            halt: threading.Event | None = None, *, output_schema: dict | None = None):
     """One turn of a fresh session with no tools, in an empty folder: the file
     `tool/prompts/<prompt>` as the system prompt, `payload` as JSON the only
     thing said to it. `halt`, set from any thread, stops the turn (`stop`);
@@ -1966,7 +1975,7 @@ def oneshot(prompt: str, payload: dict, model: str = deepseek.CLAUDE_DEFAULT, ef
     # empty folder in the temp directory, never a failed turn.
     with tempfile.TemporaryDirectory(prefix="wiki-oneshot-", ignore_cleanup_errors=True) as folder:
         chat = ChatSession(Path(folder), tools="", system=system, model=model,
-                           effort=effort, isolated=True)
+                           effort=effort, isolated=True, output_schema=output_schema)
         ended = threading.Event()
 
         def watch() -> None:

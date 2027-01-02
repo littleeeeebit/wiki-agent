@@ -56,6 +56,21 @@ core later, as the stack's `<kind>.<part>` choices say.
 <!-- for: desktop kinds -->
 {tools}
 <!-- for: all -->
+## Outcome Assertion over Implementation Pin
+
+Preserve every approved invariant. Assert observable results, shape and normalization, latency and accuracy thresholds,
+real execution, and required runtime properties such as INT8 graph nodes, CPUExecutionProvider and
+enable_cpu_mem_arena=False. Use the actual service and model. Realization details listed in realization_flexible
+may change only within those limits. Resolve model files from ONESHOT_RUNTIME_PATHS[need_id] after parsing
+the environment variable as JSON. Never depend on private attributes such as session._model_path, a guessed
+filename or a transient cache location. Check an exact filename only if the approved design explicitly requires it.
+A new artifact pin in setup-manifest.json should leave the outcome assertions unchanged.
+
+Measure the real service through completion and assert `elapsed_ms <= target`.
+Never weaken the approved latency SLA or pin it as a client request timeout
+(`timeout=`) on the happy path. A slow completion must report its full duration
+and fail the assertion. Test an explicitly requested cutoff and fallback separately.
+
 ## What to write
 
 One test for each planned test below, named exactly its `test_name`, at the
@@ -233,9 +248,11 @@ End the turn with one fenced block:
 List existing files only. Include every changed file naming a planned test in
 `contract`. The server runs `command` once.
 Report each planned case with a unique file, class and name. Skip only
-approved measurement-only cases in this run, even on revisions. Run every
-other case in the workspace. Initially each workspace case must fail or
-error. On a design revision it may already pass.
+approved measurement-only cases in this run, even on revisions. Configure
+the runner to execute every other workspace case. Initially each workspace
+case must fail or error. On a design revision it may already pass.
+Use a focused local check to diagnose a change when necessary. Leave the
+declared suites to the server, which returns the actual failures.
 <!-- for: webapp desktop kinds -->
 The build must pass `command` with those cases and files frozen.
 <!-- for: android -->

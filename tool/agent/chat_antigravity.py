@@ -602,7 +602,7 @@ class AntigravitySession:
                         continue
                     if kind == "__agy_update__":
                         current, out = _agy_update_events(
-                            ev.get("update") or {}, current, results=self.results,
+                            ev.get("update") or {}, current, results=self.results, managed=policy is not None,
                             count_tools=not getattr(policy, "observe_checks", False))
                         yield from out
                         continue
@@ -697,7 +697,7 @@ def _tool_results(update: dict, results: list[str]) -> None:
 
 
 def _agy_update_events(update: dict, current: str, *, results: list[str] | None = None,
-                       count_tools=True) -> tuple[str, list[Event]]:
+                       managed=False, count_tools=True) -> tuple[str, list[Event]]:
     u_kind = update.get("sessionUpdate")
     out: list[Event] = []
     if u_kind == "agent_message_chunk":
@@ -710,9 +710,11 @@ def _agy_update_events(update: dict, current: str, *, results: list[str] | None 
         if current.strip():
             out.append(Event("progress", current))
             current = ""
-        # Paired trials count the managed executor's tool start once.
-        if count_tools:
-            title = str(update.get("title") or update.get("kind") or "tool")
+        title = str(update.get("title") or update.get("kind") or "tool")
+        # A managed ACP "execute" is the envelope. Its executor reports the actual
+        # read, web request, command or edit below. Keep direct providers and all failures.
+        managed_read = title.startswith("MCP Tool ") and title.removeprefix("MCP Tool ") in antigravity.READ_GRANTS
+        if count_tools and not (managed and (update.get("kind") == "execute" or managed_read)):
             out.append(Event("tool", title[:120], {"tool": str(update.get("kind") or "tool")}))
     elif u_kind == "tool_call_update":
         if results is not None:

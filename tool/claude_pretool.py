@@ -27,7 +27,8 @@ import json
 from pathlib import Path
 import sys
 
-MEMBERS = ("host_boundary.py", "deny.py", "guard.py", "owner_data.py", "measure_self.py", "edit_as_diff.py", "memory_words.py",
+MEMBERS = ("host_boundary.py", "deny.py", "guard.py", "owner_data.py", "measure_self.py", "oneshot_guard_hook.py",
+           "edit_as_diff.py", "memory_words.py",
            "markdown_emphasis.py", "english_progress.py", "background_left.py", "wide_tests.py")
 
 
@@ -38,6 +39,21 @@ def check(name: str, payload: dict) -> dict | None:
     if name == "edit_as_diff.py":
         return module.verdict(payload, Path(str(payload.get("cwd") or Path.cwd())))
     return module.verdict(payload)
+
+
+def answers_for(payload, without):
+    for name in MEMBERS:
+        if name in without:
+            continue
+        try:
+            answer = check(name, payload)
+        except Exception as error:  # noqa: BLE001 -- each check passed on its own failure, `craft/hooks-fail-open`
+            if name == "oneshot_guard_hook.py":
+                continue
+            # In a credential session a failed safety check still denies.
+            answer = __import__("secrets_held").held_closed(f"`{name}` 검사가 실패했다 ({type(error).__name__})")
+        if answer:
+            yield answer
 
 
 def verdict(payload: dict, without: frozenset = frozenset()) -> dict | None:
@@ -52,17 +68,7 @@ def verdict(payload: dict, without: frozenset = frozenset()) -> dict | None:
         notes = []
     if denied := refusal(payload):
         return denied
-    answers = []
-    for name in MEMBERS:
-        if name in without:
-            continue
-        try:
-            answer = check(name, payload)
-        except Exception as error:  # noqa: BLE001 -- each check passed on its own failure, `craft/hooks-fail-open`
-            # except in a session carrying a oneshot's secrets, where a check that did not run denies
-            answer = __import__("secrets_held").held_closed(f"`{name}` 검사가 실패했다 ({type(error).__name__})")
-        if answer:
-            answers.append(answer)
+    answers = list(answers_for(payload, without))
     denied = [a for a in answers if (a.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"]
     queued = None
     if not denied:

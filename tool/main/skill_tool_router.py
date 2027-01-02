@@ -57,6 +57,7 @@ VERSION = hashlib.sha256(json.dumps({"skill": SKILL_PROMPT, "tool": TOOL_PROMPT}
 
 MAX_SKILLS = 8
 MAX_TOOLS = 8
+MAX_PROMPT_CHARS = 2_000
 SEARCH_SECONDS = 2.0
 SEARCH_K = 12
 READY = ("decided", "uncertain")
@@ -324,11 +325,22 @@ def _default_normalize(state: dict, seconds: float, *, cancel=None, mask: bool =
     return walk(state, iter(NOT_LATIN.sub("…", t) if flag else t for t, flag in zip(texts, bad))), version
 
 
+def _compact_query(query: str, limit: int = MAX_PROMPT_CHARS) -> str:
+    """Bound long turn prompts (e.g. embedded design/spec JSON) before Jev routing or translation."""
+
+    text = (query or "").strip()
+    if len(text) <= limit:
+        return text
+    head = int(limit * 0.7)
+    tail = max(0, limit - head - 3)
+    return f"{text[:head]}\n…\n{text[-tail:]}" if tail else text[:limit]
+
+
 def _state_for(point: str, query: str, candidates: list[dict], *, phase: str) -> dict:
     role = "skills" if point == SKILL_POINT else "optional tools, checks, or actions"
     return {
         "task": f"Select which narrowed {role} are directly relevant for this {phase} turn.",
-        "prompt": query,
+        "prompt": _compact_query(query),
         "candidates": [
             {"id": f"c{i}", "name": c["name"], "kind": c["kind"], "description": c["description"][:280]}
             for i, c in enumerate(candidates, 1)
@@ -437,14 +449,15 @@ def _normalize_query(query: str, *, cancel=None, normalize: Callable | None = No
                      budget_seconds: float = NORMALIZE_SECONDS) -> str:
     """Return an English rendering of `query` before BM25 narrowing when a normalizer is provided."""
 
-    if not query.strip() or not HANGUL.search(query) or normalize is None:
-        return query
+    compact = _compact_query(query)
+    if not compact or not HANGUL.search(compact) or normalize is None:
+        return compact
     try:
-        state_en, _ver = normalize({"prompt": query}, budget_seconds, cancel=cancel, mask=True)
+        state_en, _ver = normalize({"prompt": compact}, budget_seconds, cancel=cancel, mask=True)
     except Exception:  # noqa: BLE001 — normalization failure leaves raw query for lexical/hybrid lookup
-        return query
+        return compact
     translated = (state_en or {}).get("prompt") if isinstance(state_en, dict) else None
-    return translated.strip() if isinstance(translated, str) and translated.strip() else query
+    return translated.strip() if isinstance(translated, str) and translated.strip() else compact
 
 
 def route_skills(query: str, repo: Path | None, *, cfg: decision.Config | None = None,

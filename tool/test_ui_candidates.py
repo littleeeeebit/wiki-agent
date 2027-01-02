@@ -82,6 +82,31 @@ def test_direction_keeps_multi_screen_layouts_and_tells_the_model_the_same_limit
     assert ui_candidates.concept_shape(block, names) == block
 
 
+def test_concept_art_fields_are_optional_bounded_and_follow_the_locked_direction():
+    screens = [dict(name="Home", path="/", findings=[])]
+    for depth in ("polish", "recompose", "fresh"):
+        prompt = ui_candidates.concept_text(screens, depth)
+        for key, limit in ui_candidates.ART_FIELDS.items():
+            assert (f'"{key}"' in prompt and f"`{key}` {limit}" in prompt) == (depth != "polish")
+    block = ui_candidates.refactor.fenced("ui-concepts", concepts(prompt))
+    first, second = block["concepts"]
+    assert ui_candidates.concept_shape(block, ["Home"]) == block
+    first.update(surface_mode="  OPERATE ", protagonist_action="Enter any order. Keep presets quiet.",
+                 aesthetic_thesis="Typeset like a printed receipt.")
+    second.update(surface_mode="", protagonist_action=None)
+    parsed, legacy = ui_candidates.concept_shape(block, ["Home"])["concepts"]
+    assert parsed["surface_mode"] == "operate" and not ui_candidates.ART_FIELDS.keys() & legacy.keys()
+    for fields in ({}, dict(studio=dict(direction="Paper"), state="revise", mockups={"Home": "old.html"})):
+        goal = ui_candidates.aim(dict(concept=parsed, **fields))
+        for key in ui_candidates.ART_FIELDS:
+            assert f"{key.replace('_', ' ').capitalize()}: {parsed[key]}" in goal
+    for key, invalid in (("surface_mode", "dashboard"), ("surface_mode", 1), ("protagonist_action", "x" * 301),
+                         ("aesthetic_thesis", "x" * 301)):
+        bad = dict(block, concepts=[{**first, key: invalid}, second])
+        with pytest.raises(ValueError, match=key):
+            ui_candidates.concept_shape(bad, ["Home"])
+
+
 def test_direction_names_all_violations_in_one_repair(tmp_path, monkeypatch):
     good = concepts("`Home` at `/`")
     block = ui_candidates.refactor.fenced("ui-concepts", good)

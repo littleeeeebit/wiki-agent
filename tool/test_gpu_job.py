@@ -230,6 +230,16 @@ def test_a_session_whose_job_does_not_exist_is_refused_and_leaves_no_mark(repo, 
     assert not gpu_queue.wrapped("ef" * 16).exists()
 
 
+def test_non_gpu_commands_show_own_processes_and_count_the_rest(repo, tmp_path, monkeypatch):
+    mine = {"gpu": "a", "pid": 42, "name": "ours.exe"}
+    load(tmp_path, monkeypatch, [mine, {"gpu": "a", "pid": 43, "name": "unrelated.exe"}])
+    monkeypatch.setattr(gpu_job, "own", lambda *_: [mine])
+    line = out(call(repo, "python -m ruff check tool"))["additionalContext"]
+    assert "on the GPU (2," in line and "unrelated.exe" not in line
+    if os.name == "nt":
+        assert "ours.exe 42" in line
+
+
 def test_inspection_gets_nothing_and_a_program_gets_the_load_line(repo):
     assert call(repo, "git status && ls") is None
     line = out(call(repo, "python -m ruff check tool"))["additionalContext"]

@@ -12,6 +12,8 @@ import { reportError } from '@/lib/api'
 import { OnboardingGate } from '@/components/Onboarding'
 import { SettingsWindow } from '@/components/SettingsWindow'
 import { UpdatesWindow } from '@/components/UpdateCard'
+import { ResultWindow } from '@/components/UiImprove'
+import { PictureRoot } from '@/lib/picture'
 import { LegacyTrialRecovery } from '@/components/VerifyMain'
 import { SystemResourceGuard } from '@/components/SystemResourceGuard'
 import { leave } from '@/lib/leave'
@@ -76,7 +78,8 @@ function Screen() {
     window.addEventListener('preferences-open', open)
     return () => window.removeEventListener('preferences-open', open)
   }, [])
-  const page = new URLSearchParams(location.search).get('page')
+  const query = new URLSearchParams(location.search)
+  const page = query.get('page')
   useEffect(() => {
     if (!page || !desktopHost) return
     let generation = true
@@ -93,6 +96,9 @@ function Screen() {
   }, [page])
   if (page === 'settings') return <SettingsWindow />
   if (page === 'updates') return <UpdatesWindow />
+  const repo = query.get('repo')
+  if (page === 'ui-result' && repo && !desktopHost)
+    return <PictureRoot.Provider value={repo}><ResultWindow repo={repo} query={query} /></PictureRoot.Provider>
   return <><OnboardingGate><Windows /></OnboardingGate>{preferences && <div className="fixed inset-0 z-50 bg-background"><SettingsWindow onClose={() => setPreferences(false)} /></div>}</>
 }
 

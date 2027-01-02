@@ -233,7 +233,10 @@ def _review(w, run, screens, concepts, depth, verify):
         "irrelevant visuals and industry clichés with no structural gain. Drop whenever uncertain. Zero "
         "references is much better than a weak keep. "
         + ("Only keep or drop. No replacements." if verify else
-           'Keep, drop or replace. For replace include "replacement":{"url":"https://...", "take":"..."} '
+           "Keep or drop clean captures without web lookups. Only consider a replacement if a capture failed "
+           "or has issues. At most 4 web lookups total across all replacements. Prefer dropping weak or blocked "
+           "references over searching repeatedly; zero references is always better than wasting turns. "
+           'For replace include "replacement":{"url":"https://...", "take":"..."} '
            "with a new public page and a specific mechanism in at most 300 characters. Never reuse a proposed "
            "or failed URL. Search only using public design terms.")
         + '\nReturn one decision per ID in a fenced ui-reference-review JSON block of the form '

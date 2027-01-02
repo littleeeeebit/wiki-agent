@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Reply } from '@/components/Agent'
 import { Choices } from '@/components/Blocks'
 import { Btn } from '@/components/Modal'
 import { Split, Title } from '@/components/OneshotSpec'
 import { OneshotEvalBoard } from '@/components/OneshotEvalBoard'
 import { getSwitch, modeOf, type Switch, type TranslationMode } from '@/lib/api'
-import { api, stageLabel, type Answered, type Critique, type Inflight, type Research, type Review, type Slice, type SpecView } from '@/lib/oneshot'
-import { useWork } from '@/lib/work'
+import { api, stageLabel, type Answered, type Critique, type Inflight, type ProposalCard, type Research, type Review, type Slice, type SpecView } from '@/lib/oneshot'
+import { useTurnAnswer, useWork } from '@/lib/work'
 import { cn } from '@/lib/utils'
 
 /** A stage that runs on its own, followed while it runs (`DESIGN.md`, "Oneshot window"): what is running and for
@@ -27,7 +27,12 @@ export function sliceProgress(view: SpecView, resume: ReactNode) {
   const merged = o.slices.filter(s => s.status === 'merged').length
   const auto = !!o.auto_merge && o.auto_merge.run === o.run
   const fixes = o.fixes?.filter(f => f.status !== 'merged')
-  const row = (s: Slice) => (
+  const row = (s: Slice) => s.superseded_by ? (
+    <details className="text-muted-foreground">
+      <summary className="cursor-pointer">{s.id} · {s.title} · {s.superseded_by}에서 이어받음</summary>
+      {s.stopped && <p>이전 중단 기록 · {s.stopped.detail}</p>}
+    </details>
+  ) : (
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <span className="font-mono text-[12px]">{s.id}</span>
       <span className="min-w-0 flex-1 basis-40">{s.title}</span>
@@ -69,6 +74,10 @@ export function Track({ view, halt, post, apply, act, busy = false }: {
   const o = view.oneshot
   const decisionBlocked = view.stop_policy ? view.stop_policy.decision_required : HARD.includes(view.stopped?.reason ?? '')
   const canTell = TELLS.includes(view.stage) && !decisionBlocked
+  const send = useCallback((text: string, asked?: Answered[], turn?: string) => {
+    if (post) void post(text, asked, turn)
+    else void api.tell(view.repo, text, asked, turn)
+  }, [post, view.repo])
   const [sending, setSending] = useState(false)
   const [fault, setFault] = useState('')
   const answer = async (text: string, asked?: Answered[]) => {
@@ -92,15 +101,21 @@ export function Track({ view, halt, post, apply, act, busy = false }: {
           key={view.stopped.review_key ?? view.stopped.detail} value={view.stopped.choices} korean={false}
           busy={sending || !!o.tell_pending?.length || !!view.working || !canTell} onSay={answer} />}
         {fault && <p role="alert" className="text-destructive">{fault}</p>}
-        {view.proposal && act && <Proposal key={view.repo + view.proposal.ts} repo={view.repo} proposal={view.proposal} act={act} busy={busy} />}
+        {view.proposal && act && (view.proposal.card && view.proposal.scope !== 'maintenance' && !view.proposal.pin_conflict
+          ? <Direction key={view.proposal.card.card_id} repo={view.repo} card={view.proposal.card} act={act} busy={busy} />
+          : <Proposal key={view.repo + view.proposal.ts} repo={view.repo} proposal={view.proposal} act={act} busy={busy} />)}
+        {!!view.auto_co_evolutions?.length && <details className="text-sm text-muted-foreground">
+          <summary className="cursor-pointer">자동 기술 교정 {view.auto_co_evolutions.length}건 · {view.auto_co_evolutions[0].targets.join(', ')} · 승인 기준 유지 확인</summary>
+          <ul className="mt-2 space-y-2">{view.auto_co_evolutions.map(entry =>
+            <li key={entry.ts} className="break-words">{entry.targets.join(', ')} · {entry.summary}</li>)}</ul>
+        </details>}
         {view.stopped && canTell && !!o.defects_pending?.length &&
           (['build', 'build-front', 'review'].includes(view.stage) || (view.stage === 'measure' && o.fix)) &&
           <p role="status">결함 보고를 저장했습니다. [재개]를 누르면 다음 빌드에서 처리합니다.</p>}
         {o.inflight && <Now repo={view.repo} inflight={o.inflight} kinds={kinds} />}
         {/* As the box sends, so the pane follows the answer; with its questions, since the design model never saw them. */}
-        <Log path={view.worktree ?? ''} asking={view.stopped?.reason === 'asked' ? view.stopped.turn : undefined}
-          onSend={canTell ? (text, asked, turn) => void (post ?? ((t: string, a?: Answered[], n?: string) =>
-            api.tell(view.repo, t, a, n)))(text, asked, turn) : undefined} />
+        <Log path={view.worktree ?? ''} active={!!o.inflight} asking={view.stopped?.reason === 'asked' ? view.stopped.turn : undefined}
+          onSend={canTell ? send : undefined} />
         {canTell ? <Tell view={view} post={post} apply={apply} /> : (
           TELLS.includes(view.stage) && decisionBlocked && view.stop_policy?.notice && (
             <p role="status" className="rounded-md border border-border bg-card px-4 py-3 text-[13px] text-muted-foreground">
@@ -120,7 +135,7 @@ export const TELLS = ['tests', 'build', 'measure', 'review', 'conflict', 'split'
 const WAITS = ['split', 'board', 'frontend', 'r2']
 const PARKED = ['measure', 'conflict', 'phone', 'pc', 'r3']
 const FRONT = ['build-front', 'critique', 'phone', 'pc', 'r3', 'pr', 'done']
-const HARD = ['kind', 'rekind', 'fake', 'maintenance', 'result_kept', 'budget', 'confirm_requirements']
+const HARD = ['kind', 'rekind', 'fake', 'maintenance', 'result_kept', 'budget', 'confirm_requirements', 'proposal_decision']
 
 /** The owner's words to the build agent, any time it builds: said into the turn that runs, and the design rewritten
  *  from them before the next step, which carries on from the code as it is. `post` sends them; an idle screen
@@ -216,7 +231,7 @@ export function Tell({ view, post, apply }: {
 }
 
 // The roles `inflight` names that are not a stage of their own.
-const ROLE_LABEL: Record<string, string> = { critic: '화면 비평', talk: '요구 대화', intake: '하고 싶은 것', profile: '환경 카드' }
+const ROLE_LABEL: Record<string, string> = { author: '설계 충돌 검토', critic: '화면 비평', talk: '요구 대화', intake: '하고 싶은 것', profile: '환경 카드' }
 const roleLabel = (role: string, kinds: readonly string[]) => ROLE_LABEL[role] ?? stageLabel(role, kinds)
 
 function clock(s: number) {
@@ -232,6 +247,53 @@ function useSince(from: number) {
     return () => window.clearInterval(id)
   }, [])
   return Math.max(0, (now - from) / 1000)
+}
+
+function Direction({ repo, card, busy, act }: { repo: string; card: ProposalCard; busy: boolean; act: Act }) {
+  const [selected, select] = useState('')
+  const [note, setNote] = useState('')
+  const custom = selected === 'custom'
+  return (
+    <section aria-label="제품 방향 선택" className="flex min-w-0 flex-col gap-4 rounded-lg border border-wait/40 bg-card p-5">
+      <div className="space-y-2">
+        <h2 className="font-heading text-base font-semibold">{card.title}</h2>
+        <p>{card.problem_plain}</p>
+        <p className="inline-block rounded-md bg-secondary px-2.5 py-1 text-sm">{card.evidence_plain}</p>
+        {card.plain_status === 'polishing' && <p role="status" className="text-sm text-muted-foreground">설명을 다듬고 있습니다.</p>}
+      </div>
+      <fieldset disabled={busy} className="flex min-w-0 flex-col gap-2">
+        <legend className="sr-only">다음 작업 방향</legend>
+        {card.options.map(item => (
+          <label key={item.id} className={cn('flex cursor-pointer items-start gap-3 rounded-md border p-3',
+            selected === item.id ? 'border-wait bg-wait/5' : 'border-border')}>
+            <input className="mt-1" type="radio" name="direction" value={item.id} checked={selected === item.id}
+              onChange={() => select(item.id)} />
+            <span className="flex min-w-0 flex-col gap-1 break-words">
+              <span className="font-semibold">{item.label}
+                {item.recommended && <span className="ml-2 rounded bg-wait/10 px-1.5 py-0.5 text-xs">추천</span>}</span>
+              <span>{item.summary}</span>
+              <span className="text-sm text-muted-foreground">{item.tradeoff}</span>
+            </span>
+          </label>
+        ))}
+        <label className="flex cursor-pointer items-center gap-3 px-3 py-2">
+          <input type="radio" name="direction" value="custom" checked={custom} onChange={() => select('custom')} />
+          직접 방향 적기
+        </label>
+        {custom && <textarea aria-label="원하는 방향" rows={4} required maxLength={4000} value={note}
+          onChange={e => setNote(e.target.value)} placeholder="어떤 결과를 원하시나요?"
+          className="w-full resize-y rounded-md border border-border bg-background p-3" />}
+      </fieldset>
+      <div><Btn tone="wait" disabled={busy || !selected || (custom && !note.trim())}
+        onClick={() => void act(() => api.proposalDecide(repo, card, selected, custom ? note.trim() : ''))}>
+        선택한 방향으로 진행
+      </Btn></div>
+      <details className="text-sm text-muted-foreground">
+        <summary className="cursor-pointer">기술 근거 및 원문 보기</summary>
+        <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(card.technical_details, null, 2)}</pre>
+      </details>
+    </section>
+  )
 }
 
 /** A higher model's design change the run stopped on: `[재개]` alone resends the same build turn, so the owner
@@ -300,11 +362,17 @@ function Proposal({ repo, proposal, act, busy }: { repo: string; proposal: NonNu
   )
 }
 
+const STRATEGY = {
+  reuse: '기존 구현 활용', boundary: '입출력 경계 점검', simplify: '중복 제거', alternative: '다른 접근법 탐색',
+}
+const VERDICT = { accepted: '단계 통과', rejected: '미통과', interrupted: '중단', pending: '판정 대기', blocked: '평가 전 중단' }
+
 /** What runs now. A work turn streams below; a model call answers once, into the record beside. */
 function Now({ repo, inflight, kinds }: { repo: string; inflight: Inflight; kinds: readonly string[] }) {
   const s = useSince(inflight.sent * 1000)
   const still = useSince((inflight.moved ?? inflight.sent) * 1000)
   const work = !!inflight.turn
+  const trial = inflight.experiment
   const [stopping, setStopping] = useState(false)
   const [fault, setFault] = useState('')
   return (
@@ -327,6 +395,11 @@ function Now({ repo, inflight, kinds }: { repo: string; inflight: Inflight; kind
         )}
       </p>
       {fault && <p role="alert" className="text-[12.5px] text-destructive">{fault}</p>}
+      {trial && <p className="text-[13px] leading-relaxed [overflow-wrap:anywhere]">
+        RRSI {trial.round}회차 · {STRATEGY[trial.method]}{trial.explore && ' · 접근법 전환'}
+        {trial.targets.length > 0 && <> · {trial.targets.join(', ')}</>}
+        {trial.incumbent && <> · 비교 기준 <code>{trial.incumbent.slice(0, 10)}</code></>}
+      </p>}
       <p className="text-muted-foreground">
         {work ? '에이전트가 작업트리에서 하는 일이 아래 작업 기록에 그대로 흐른다.'
           : '답이 한 번에 온다. 오면 그 결과가 기록에 남고 다음 단계가 열린다.'}
@@ -350,15 +423,18 @@ function Now({ repo, inflight, kinds }: { repo: string; inflight: Inflight; kind
 }
 
 const SHOWN = 6   // turns kept open; earlier ones fold behind one button
+const NOOP_PEEK = () => {}
 
 /** The run's worktree turns, live: the same record and stream maintenance shows for a task, read-only here. */
 // `asking`: the turn a run stopped on its question waits on; only its form answers, whatever turn came after.
-function Log({ path, asking, onSend }: {
-  path: string; asking?: string; onSend?: (text: string, asked?: Answered[], turn?: string) => void
+const Log = memo(function Log({ path, active, asking, onSend }: {
+  path: string; active: boolean; asking?: string; onSend?: (text: string, asked?: Answered[], turn?: string) => void
 }) {
   // Its own record: a turn the server starts here (each attempt, a review's repair) reaches it on the feed.
   const work = useWork()
   const { load, forget } = work
+  const onAnswer = useTurnAnswer(path, work.answer)
+  const send = useCallback((text: string, asked?: Answered[]) => onSend?.(text, asked, asking), [onSend, asking])
   const [mode, setMode] = useState<TranslationMode>('off')
   const [all, setAll] = useState(false)
   const [failed, setFailed] = useState('')   // the path whose record could not be read
@@ -386,7 +462,15 @@ function Log({ path, asking, onSend }: {
   const turns = (path && work.turns[path]) || []
   const last = turns.at(-1)
   const grown = turns.length + (last?.text.length ?? 0) + (last?.steps.length ?? 0)
-  useEffect(() => { if (last?.pending) end.current?.scrollIntoView({ block: 'end' }) }, [grown, last?.pending])
+  const nextScroll = useRef(0)
+  useEffect(() => {
+    if (!last?.pending) return
+    const timer = window.setTimeout(() => {
+      nextScroll.current = performance.now() + 250
+      end.current?.scrollIntoView({ block: 'end' })
+    }, Math.max(0, nextScroll.current - performance.now()))
+    return () => window.clearTimeout(timer)
+  }, [grown, last?.pending])
   const shown = all ? turns : turns.slice(-SHOWN)
 
   return (
@@ -399,7 +483,7 @@ function Log({ path, asking, onSend }: {
       )}
       {(!path || failed !== path) && !turns.length && (
         <p className="text-muted-foreground">
-          아직 이 실행의 작업 턴이 없다. 설계와 리뷰처럼 답이 한 번에 오는 단계의 결과는 기록에 남는다.
+          {active ? '모델이 작업 중입니다. 진행 상황은 위에서 볼 수 있습니다.' : '아직 이 작업트리에 기록된 작업이 없습니다.'}
         </p>
       )}
       {turns.length > shown.length && (
@@ -412,17 +496,17 @@ function Log({ path, asking, onSend }: {
         </details>
       ) : (
         <div key={t.key} className="rounded-md border border-border bg-card px-3 py-2.5">
-          <Reply turn={t} on={mode !== 'off'} progressOn={mode === 'full'} onPeek={() => {}}
+          <Reply turn={t} on={mode !== 'off'} progressOn={mode === 'full'} onPeek={NOOP_PEEK}
             // a choice the build agent offered goes back as the owner's words; streamed or read back from the record
             onSend={onSend && asking && (t.turn ?? t.record) === asking   // only the question the run waits on
-              ? (text, asked) => onSend(text, asked, t.turn ?? t.record) : undefined}
-            onAnswer={(turn, id, allow, scope, answers, picks) => work.answer(path, turn, id, allow, scope, answers, picks)} />
+              ? send : undefined}
+            onAnswer={onAnswer} />
         </div>
       ))}
       <div ref={end} />
     </section>
   )
-}
+})
 
 const ATTEMPTED = new Set(['tests', 'build', 'build-front', 'pr'])   // the stages the server's check retries
 
@@ -433,6 +517,8 @@ function Record({ view }: { view: SpecView }) {
   const o = view.oneshot
   const lim = view.limits
   const spent = o.spend ?? {}
+  const usage = Object.entries(spent.usage ?? {})
+  const reported = usage.reduce((n, [, row]) => n + (row.reported ?? 0), 0)
   const of = (n: number, cap?: number) => `${n}${cap ? ` / ${cap}` : ''}`
   // A running check is on its next try; a stopped one counts the checks that failed, as the server does.
   const tried: [string, string] = view.working
@@ -472,6 +558,27 @@ function Record({ view }: { view: SpecView }) {
           <dd key={`${k}-d`} className="font-mono tabular-nums">{v}</dd>,
         ])}
       </dl>
+      {!!o.rrsi?.history.length && <details className="mt-4 text-[13px]">
+        <summary className="cursor-pointer">RRSI 실험 {o.rrsi.history.length}건 · {o.rrsi.selected
+          ? `채택 ${o.rrsi.selected.slice(0, 10)}` : '최종 채택 전'}</summary>
+        {o.rrsi.history.slice().reverse().map((t) => <div key={t.ts} className="border-t border-border py-2 tabular-nums [overflow-wrap:anywhere]">
+          <p><strong>{roleLabel(t.stage, o.intent?.kinds ?? [])} {t.round}회차</strong> · {STRATEGY[t.method]}</p>
+          <p>{t.head && <code>{t.head.slice(0, 10)} · </code>}{VERDICT[t.verdict]} · {clock(t.seconds)} · {t.tokens == null
+            ? '토큰 미보고' : `${t.tokens.toLocaleString()} 토큰${t.partial ? ' 이상 (부분 집계)' : ''}`}</p>
+          {!!t.checks?.count && <p>{t.checks.suite === 'review' ? '리뷰 검사' : '전체 검사'} {t.checks.count}건
+            · 실패 {t.checks.red?.length ?? 0}건 · 건너뜀 {t.checks.skipped ?? 0}건</p>}
+          {t.probe && <p className="text-muted-foreground">독립 리뷰에서 검토한 반례 · {t.probe}</p>}
+          {!!t.evaluation?.failed?.length && <p className="text-muted-foreground">실패 항목 {t.evaluation.failed.join(', ')}</p>}
+        </div>)}
+      </details>}
+      {usage.length > 0 && <details className="mt-4 text-[13px]">
+        <summary className="cursor-pointer">토큰과 도구 사용량 · 토큰 보고 {reported}/{spent.calls}턴</summary>
+        <p className="my-2 text-muted-foreground">보고된 값만 합산합니다. 제공자에 따라 입력에 캐시가 포함됩니다. 검색은 도구에 직접 표시된 횟수입니다.</p>
+        {usage.map(([role, u]) => <div key={role} className="border-t border-border py-2 tabular-nums">
+          <strong>{roleLabel(role, o.intent?.kinds ?? [])}</strong> · {clock(u.seconds)} · 도구 {u.tools}회 · 검색 {u.searches}회
+          <p>{u.reported ? `입력 ${u.input?.toLocaleString()} · 출력 ${u.output?.toLocaleString()} · 캐시 읽기 ${u.cached?.toLocaleString()}` : '토큰 미보고'} ({u.reported ?? 0}/{u.turns}턴{u.partial ? `, 부분 집계 ${u.partial}턴` : ''})</p>
+        </div>)}
+      </details>}
       {!!o.reviews?.length && <Reviews reviews={o.reviews} />}
       {!!o.critiques?.length && <Critiques critiques={o.critiques} />}
       <div className="pb-6" />
@@ -535,6 +642,7 @@ function Reviews({ reviews }: { reviews: Review[] }) {
               <li key={j} className="flex flex-col gap-0.5">
                 <span className="flex flex-wrap items-center gap-1.5"><Severity s={f.severity} /><code className="break-all text-[12px] text-muted-foreground">{f.location}</code></span>
                 <span className="break-keep">{f.reason}</span>
+                {f.repro && f.repro !== f.reason && <span className="whitespace-pre-wrap text-muted-foreground">재현 방법 · {f.repro}</span>}
               </li>
             ))}
           </ul>

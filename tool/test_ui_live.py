@@ -11,9 +11,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from common import worktree_home
 from main import release_repair, ui_adopt, ui_candidates, ui_improve, ui_live
 from test_main import _repo, client, no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_ui_improve import SERVE
+from workspace import worktrees
 
 
 def git(cwd, *args) -> str:
@@ -40,7 +42,8 @@ def run(tmp_path, monkeypatch):
     git(repo, "commit", "-qm", "page")
     base = git(repo, "rev-parse", "HEAD")
     monkeypatch.setattr(ui_improve, "RUNS", tmp_path / "runs")
-    monkeypatch.setattr(ui_candidates, "place", lambda r, rid, item: tmp_path / "wt" / f"cand-{item['id']}")
+    trees = worktree_home(repo)
+    monkeypatch.setattr(ui_candidates, "place", lambda r, rid, item: trees / f"cand-{item['id']}")
     for module in (ui_candidates, ui_live, ui_adopt):
         monkeypatch.setattr(module, "current_repo", lambda: repo)
     items = []
@@ -61,7 +64,7 @@ def run(tmp_path, monkeypatch):
         "profile": {"command": f'& "{sys.executable}" serve.py', "routes": [{"name": "Orders", "path": "/orders.html"}]},
         "screens": [{"name": "Orders", "path": "/orders.html", "shots": {}, "findings": [], "kept": {}}],
         "candidates": {"screen": "Orders", "depth": "polish", "identity": "A plain page", "items": items}})
-    yield repo, tmp_path / "wt"
+    yield repo, trees
     ui_live.stop()
 
 
@@ -131,6 +134,7 @@ def test_result_uses_implementation_not_candidate_and_routes_pins(run, monkeypat
     ready = waited("ready")
     assert web.post(url).json()["url"] == ready["url"]
     assert "Implementation" in page(ready["url"]) and "__ui_pick.js" in page(ready["url"])
+    assert [row["path"] for row in worktrees(repo, details=False)] == [repo.resolve()]
     assert not (trees / "cand-1").exists()
     data = dict(screen="Orders", pins=[dict(screen="Orders", width=375, side="after", x=.25, y=.5,
                                            selector="h1#title", note="Fix wrapping")])
@@ -140,7 +144,7 @@ def test_result_uses_implementation_not_candidate_and_routes_pins(run, monkeypat
     spec.update(state="머지됨", merge={"commit": record["base"]})
     assert web.post(url + "/feedback", json=data).status_code == 409 and len(orders) == 1
     ui_live.stop()
-    assert not list(trees.glob("ui-result-*")) and (repo / "orders.html").exists()
+    assert not list(trees.rglob(".git")) and (repo / "orders.html").exists()
 
 
 def test_a_revision_accepted_while_the_live_server_stops_keeps_its_worktree(run, monkeypatch):

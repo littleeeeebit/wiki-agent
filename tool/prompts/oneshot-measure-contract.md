@@ -9,12 +9,12 @@ jobs set `WIKI_AGENT_GPU_RAM_GB` in the wrapper's parent environment. An inline
 assignment inside the wrapped command takes effect too late. Never kill existing
 processes to free memory.
 
-After the gate passes, the server opens the run's first pull request as a
-draft. Then it runs the product on the owner's PC against the real services,
-with the real accounts and addresses the owner gives. The review reads that
+The server controls publication. An imported revision stays local until
+verification, owner approval and final review. The server runs the product
+on the owner's PC with the real services, accounts and addresses provided. The review reads that
 measurement. A smoke test, a fake service or a recorded answer is not a
 measurement; nothing stands in for a real call. Commit `.wiki/measure.json`
-with these seven parts, and the code each part names.
+and the code each applicable part names.
 
 The measurement is the real product on the real input, whole: the whole
 video the owner's address names, never its first minutes, and a live
@@ -25,9 +25,10 @@ that episode's failed metrics come back to you, with the program's logs.
 After your fix the next measurement starts again from that episode; once
 every episode from there passes, the server runs every episode once more
 from the first. Every metric that needs no person must pass, the live
-broadcast included. Then the owner measures once, on their own screen,
-watching and listening. `ONESHOT_MEASURE` tells the script and the product
-whose measurement it is: `auto` for the server's, `owner` for the owner's.
+broadcast included. The owner may approve or reject a complete automated
+pass on the current build directly, or choose to run it again. Human steps,
+owner-only checks and media still require a live owner run. The script
+and product receive `ONESHOT_MEASURE=auto` or `ONESHOT_MEASURE=owner`.
 
 You never run the measurement yourself. A shell call that sets
 `ONESHOT_MEASURE`, or runs the plan's measuring command, is refused. Commit
@@ -37,7 +38,7 @@ the server measures the HEAD the build check passed.
 Build a domain-specific developer workbench before S5–S7. In ONESHOT_MEASURE=auto
 and ONESHOT_MEASURE=owner the host never sets ONESHOT_DEV_UI=1 or feedback credentials.
 Never mount the workbench or report dev_ui in oneshot-state.json in either mode.
-Run the actual installed PC program for desktop, with the same local API the script drives.
+For desktop, run the current build's PC executable with the same local API the script drives.
 For a measured app with multiple smoke stages, multiple metrics in an episode, media
 (clips, listen or watch), or chapters, declare chapters and this dev_ui in .wiki/measure.json:
 ```json
@@ -48,10 +49,17 @@ The host runs serve_check in dev after automatic startup checks. POST /dev-ui/op
 (개발자 점검 창 열기) stops any running measurement first, waits for teardown and
 launches a standalone dev session without attaching to the measurement.
 Without an embedded ONESHOT_DEV_LOCK_HASH, open directly without a PIN.
-Serve the route on the health origin. Mount real, visible DOM controls with id or
-data-dev-ui matching dev-ui:stages, dev-ui:artifacts and dev-ui:feedback. On desktop
-(mode embedded), report dev_ui.ready=true and dev_ui.skeleton with stages, artifacts
-and feedback all true in oneshot-state.json only after mounting and wiring the controls.
+Mount real, visible controls with id or data-dev-ui matching the three declared markers.
+Choose dev_ui.mode from the screen this build actually provides.
+- For serve use route. For app with an HTTP workbench use route on the app.health origin.
+  Return 404 outside dev. Retain the PC ready/tasks state and omit dev_ui in oneshot-state.json.
+  The PC gate also runs dev with a temporary ONESHOT_DEV_LOCK_HASH. Show dev-ui:lock alone
+  until a correct PIN unlocks the view and its data. Verify the UTF-8 PIN using the format
+  pbkdf2_sha256$600000$base64-salt$base64-digest (16-byte salt, 32-byte PBKDF2-HMAC-SHA256
+  digest). Reject malformed verifiers. Test valid and invalid PINs.
+- For an app with an embedded workbench use embedded and omit route. Report dev_ui.ready=true
+  and dev_ui.skeleton with stages, artifacts and feedback all true in oneshot-state.json
+  only after mounting and wiring the controls inside the shell.
 Compare completed outputs in ONESHOT_LATEST_MEASURE_DIR and ONESHOT_STAGE_CACHE_DIR
 read-only. Show the actual data, such as synchronized audio tracks,
 a timeline, retrieval ranks or a JSON diff. Use interface-design and dashboard-design for dense
@@ -66,6 +74,8 @@ For upstream diagnosis, check dependencies in order against retained evidence. A
 candidates before editing. Fix the first fault, including shared or dependent files as needed,
 and list every changed path in owns_touched.
 
+### Measurement plan fields
+
 1. `serve`, or `app` in a `desktop` run (never both).
    - `serve`: `{"command": "…", "health": "http://127.0.0.1:<port>/<path>",
      "seconds": 120}`. The command starts the whole backend headless: its API
@@ -73,7 +83,9 @@ and list every changed path in owns_touched.
      the server stops it.
    - `app`: `{"run": {"folder": "…", "program": "….exe", "args": […],
      "cwd": ".", "env": {…}}, "health": "http://127.0.0.1:<port>/<path>",
-     "seconds": 120}`. `run` is the unpackaged debug build the gate makes,
+     "seconds": 120}`. Optionally set `app.build` to a command that packages
+     `app.run.folder` independently of the full test gate.
+     `run` is the unpackaged debug build the gate makes,
      shaped as the PC app's `run`: a folder inside the worktree, the program
      inside it, and at least one argument or variable that puts the program's
      data at `{data}`. Everything the program keeps goes under `{data}`: its
@@ -109,8 +121,29 @@ and list every changed path in owns_touched.
    the episodes before it (a key saved, a video received), and starts from
    that state when an earlier episode ran in an earlier measurement. Each run
    writes `{out}/report.json` with that episode's metrics:
-   `{"metrics": {"<id>": <number or true/false>}, "notes": "<Korean>"}`. A
-   metric is read from what the product actually put out, never from the
+   `{"metrics": {"<id>": <number or true/false>}, "notes": "<Korean>"}`.
+
+   Exercise ordinary use under realistic constraints. Include a small or sparse pool, specific
+   requests and safe handling of impossible or out-of-scope requests. For stateful interactions,
+   test follow-up exclusions and changes of topic or constraints. A single easy default run is insufficient.
+   Check every returned item. One unverified or prohibited item, or a flood of UNKNOWN/error rows,
+   fails the metric even if another item passes. Detect recall collapse immediately when a feasible
+   request returns no usable results or a 4xx/5xx error after filtering.
+
+   Report real user-visible response times by scenario or step in `timings` (for example
+   `{"initial": 1.8, "follow_up": 2.1}`, finite non-negative seconds). Use the approved response
+   limit or justify a realistic interactive limit. Declare an episode's positive `max_step_seconds`
+   to enforce it across all reported steps. That limit requires timing evidence and is independent
+   of the silent process guard `minutes`. Fail the metric on overrun. Include any `violations` as
+   a list of objects with `scenario`, `kind` (`pollution`, `recall_collapse`, `latency`, `contract` or
+   `upstream`) and `detail`. Report each overrun under the same scenario key as its timing.
+   Use `upstream` only for a verified external timeout, HTTP 5xx or network outage. Record the
+   specific failure in `detail`. Keep product errors, failed assertions and other violations intact.
+   The host may repeat just that episode once for an isolated upstream failure after a passing
+   parent build, or for timing overruns at most 15% above the limit. The repeat must pass the
+   original checks. Keep secrets out of labels and details.
+
+   A metric is read from what the product actually put out, never from the
    product's account of what it did: the sound it played or recorded, the
    text on its screen, the file it wrote. A share of speech converted into
    Korean is measured by recognising the language of the recorded output,
@@ -205,7 +238,22 @@ and list every changed path in owns_touched.
    something a person hears or sees. A bound on time is a metric only where
    a requirement states that time; never invent one. A metric measures the
    whole output, never a sample of its first minutes.
-6. `episodes`: the measurement in the order it runs, each
+6. Prefer two tiers for new measurement plans. Set episode `tier` to `replay`
+   for fast, deterministic checks using recorded real data offline. Put
+   comprehensive scenarios, edge cases, negative filters and regressions
+   there or in fast unit and contract tests. Use `canary` for a lean set of
+   live probes, aiming for at most four upstream checks of real contracts
+   and latency. Keep every required live call and approved quality threshold.
+   Omitted `tier` means `live`. The server runs all in-scope replay episodes
+   first, including on resume. A replay failure stops the run immediately.
+   Only canary and live episodes can get an upstream confirmation.
+
+   Metric, episode and smoke stage IDs must fully match `[a-z][a-z0-9_]{0,40}`.
+   Use a lowercase ASCII letter followed by up to 40 lowercase ASCII letters,
+   digits or underscores (e.g. `video_start`). Chapter IDs follow a separate
+   kebab-case rule (e.g. `video-start`).
+
+   List `episodes` in execution order within each group, each
    `{"id": "video", "what": "<Korean>", "metrics": ["video_korean_ratio"],
    "minutes": 120}`. Every metric is in exactly one episode, and an episode
    holds the metrics it can measure once the episodes before it have run:
@@ -222,7 +270,10 @@ and list every changed path in owns_touched.
    "owns": ["worker/runners/dbs/**"], "command": "… {in} {out} {data}",
    "minutes": 15}]}`. `input.command` makes the input once into `{out}`: a
    short cut of the measurement's own real input (for a video, its first
-   60–120 s), never an invented one. Each stage runs the program's own code
+   60–120 s), never an invented one. List tracked input generators, fixtures
+   and samples under `input.owns` as path patterns. Changes to those files
+   refresh the input and all consumers. With no `input.owns`, only the command
+   identifies the cached input. Each stage runs the program's own code
    for that stage, its watch and its real models included, never a test
    double. It reads the stage before it (or the input) in `{in}`, writes
    into `{out}`, and finds the program's prepared runtime in `{data}`, the
@@ -353,16 +404,10 @@ and list every changed path in owns_touched.
 
 ### Optional server-run evaluations before review
 
-Use top-level `pre_measure` for a separate evaluation the owner explicitly
-starts on the built HEAD, for example a paid evaluation against a golden
-dataset. Omit it when none is required.
-
-```json
-{"pre_measure":[{"id":"score","what":"검색 품질 평가","command":"python score.py {out}",
- "env":["OPENAI_API_KEY","GEMINI_API_KEY"],"calls":["X10"],"requirements":["R29"],"minutes":15,
- "artifacts":[{"id":"golden-dataset","path":"data/golden.jsonl","kind":"jsonl","required":true},
-              {"id":"eval-report","path":"scores.json","kind":"json"}]}]}
-```
+Use `pre_measure` only for separately requested evaluations that the owner
+starts on the built HEAD. Omit this array otherwise. Use the approved
+project's IDs, commands and evidence. Never infer a scoring dataset,
+provider, credential or acceptance target from a template.
 
 Give each evaluation and each of its files a unique id starting with an ASCII
 letter, then letters, digits, underscores or hyphens (64 characters total at
@@ -370,20 +415,20 @@ most). Supply a Korean `what`, a checked command with one `{out}` in its final
 step, and an idle limit of 1–240 `minutes`. The same tool and optional
 `resources.ram_gb` rules apply as for episodes. The optional `calls` and
 `requirements` identify approved design calls and requirements. Evaluation
-calls provide no episode coverage. Keep a separately evaluated call such as
-X10 in `excluded_calls` with its approved basis when excluded from episodes.
+calls provide no episode coverage. A call excluded from episodes needs an
+approved basis in `excluded_calls`.
 Every other call still needs a metric.
 
 List exactly the required project secret names in `env` (use [] for none).
 Each must be a design need or plan input of kind `secret`. The server reads
 these names from project Credential Manager alongside a minimal toolchain
-environment. Missing values block launch. Never load .env or use another
-Google key as fallback. No product, episode or developer session starts.
+environment. Missing values block launch. Never load .env or fall back to
+an undeclared credential. No product, episode or developer session starts.
 Never run a `pre_measure` command in the build shell or add it to the
 contract gate, smoke or measurement command.
 
-Write UTF-8 `{out}/report.json` with `{"ok":true,"dataset_version":"v1",
-"summary":"평가 완료","metrics":{"accuracy":0.9}}`. Report failures with
+Write UTF-8 `{out}/report.json` with the actual boolean `ok`, `dataset_version`,
+Korean `summary` and observed `metrics`. Report failures with
 `ok: false` and `error` or `input_error`. Declare at least one artifact.
 Use safe slash-separated paths relative to `{out}`, plain UTF-8 files only,
 kind `json`, `jsonl` (one JSON value per line), `md`, `txt` or `csv`.
@@ -418,9 +463,19 @@ compute runtime it loads (`nvcuda.dll`, `cudart*`, `cublas*`, `onnxruntime_provi
 compute providers, a child Python in a CUDA environment). Only a bounded run that ended inside its own bounds,
 was fully observed and loaded no compute runtime is promoted to a verified `compute: none` profile, with
 safety-margined peak budgets, kept under `raw/` and keyed by repo, phase and the fingerprint of the build, its
-dependencies and its launch config. A changed fingerprint invalidates the profile. A later run whose owned tree
+dependencies and its launch config. A first explicit `none` launch with no compute indicators or VRAM demand
+can skip the default VRAM floor while holding the exclusive compute slot. An undeclared workload needs a verified
+profile first. With unchanged launch configuration, dependencies and tools, a verified zero-VRAM runtime can
+run alongside unrelated GPU jobs across builds. The host still monitors every run and enforces CPU, RAM and
+shared resource limits. Owner measurements require an exact build for overlap. Graphics probes remain exclusive.
+For graphics-only workloads the queue reserves the measured peak including its safety margin and checks it
+against free VRAM after reservations. Peaks at or above an adapter's compute floor, explicit VRAM requests,
+compute indicators and prior revocations retain the normal floor. RAM checks remain active. A later run whose owned tree
 exceeds the recorded peak budget or loads a compute runtime records the contract mismatch and downgrades that
-profile back to `unknown` (exclusive).
+profile back to `unknown` (exclusive). One missing counter or module reading prevents a new approval.
+Consecutive misses or an entirely unreadable run also revoke an existing approval. Recovery requires a
+fully observed, bounded run under the normal VRAM floor and exclusive compute slot. The host clears stale
+revocations only after it confirms and saves that run.
 
 ### Pipeline chapters and isolated tests
 
@@ -453,7 +508,7 @@ for a multi-stage flow. When emitting evidence, publish each file atomically, th
 When `ONESHOT_FOCUS_CASES` is set, read that JSON file's active `focus_cases`
 for this episode or all episodes. Use their `slice` (start_s/end_s, query or
 items) as extra diagnostic inputs. Always run the required episode and write
-the complete report. Never edit the workbench.
+the complete report. Treat the ONESHOT_FOCUS_CASES file as read-only.
 
 ## The guides the owner follows
 
@@ -477,6 +532,7 @@ the first time:
   worked before going on.
 - `url` opens the page directly, where one exists. It is an `https://`
   address; a page the script opens on `127.0.0.1` has none.
+- Give each manual input at least three steps in its `guide`.
 - The last step of an input's guide names in `copy` exactly what to copy
   from that screen, for example `"클라이언트 ID"`. The owner pastes it into
   this input's box in the wiki-agent window. A `during` step has no box to
@@ -496,11 +552,15 @@ the first time:
 
 These hold in every turn, whether or not the owner says them.
 
-- Fix the cause, never the watch. When a watchdog, a timeout or a
-  deadline in the program or the script fires, the program got slow or
-  stopped. Find why from the logs and fix that. Never lengthen, loosen or
-  remove a watchdog, timeout or deadline as the fix, and never count more
-  things as progress to keep it quiet, unless a requirement sets that time.
+- Fix the cause, never the watch. Trace slow or stuck work in the logs.
+  Never weaken an approved latency SLA assertion (`elapsed_ms <= target`),
+  an owner-required timeout or a deadlock guard. Keep host and subprocess
+  watchdogs, `RUN_SECONDS` and episode `minutes` intact. Never count extra
+  events as progress to keep a watchdog quiet.
+- Separate an unrequested client request timeout that cuts off a real call
+  at the SLA. Record the full `elapsed_ms` through completion and fail every
+  overrun against the original target, even when stale output is discarded.
+  A client cutoff is never evidence of an upstream outage.
 - Every record in the log. The program records everything it does in its
   log files under `{data}`, not only failures. Each request to a worker or a
   service, and each step of a pipeline, is logged when it starts and when it

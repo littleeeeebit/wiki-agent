@@ -8,6 +8,7 @@ enforce identical rules for decision-required stops vs. ordinary resumable stops
 from __future__ import annotations
 
 GUIDANCE: dict[str, str] = {
+    "proposal_decision": "위 제품 방향 선택 카드에서 원하는 선택지를 먼저 골라 주세요.",
     "fake": "위 가짜 검사 결정 카드에서 '검사 코드 고쳐서 다시 진행' 또는 '이 검사는 정당하니 그대로 유지하고 진행'을 먼저 선택해 주세요.",
     "budget": "위 예상 비용 견적서 카드에서 예산을 먼저 승인하거나 조정을 선택해 주세요.",
     "confirm_requirements": "위 요구사항 변경 확인 카드에서 변경할 항목을 먼저 선택해 주세요.",

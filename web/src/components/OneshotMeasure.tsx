@@ -53,9 +53,8 @@ export function Owner({ repo, view, busy, act }: { repo: string; view: SpecView;
 
 /** The real measurement between the backend's build and its review (`tool/main/oneshot_measure.py`). The build
  *  agent wrote every step below; the owner follows them one window at a time and pastes what the last step names
- *  into its box. The server measures by itself, on this screen, until every metric that needs no person passes,
- *  the build agent repairing a failure inside this stage; then the owner measures once, with the program's sound,
- *  and approves or refuses. A stop (a wrong input, the owner's stop) shows above: a new value for a wrong input
+ *  into its box. The server offers a direct verdict for a complete automated pass. Live checks still run with
+ *  the owner before approval. A stop shows above. A new value for a wrong input
  *  measures again at once, and the button keeps it as it is. */
 function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy: boolean; act: Act }) {
   const m = view.measure
@@ -63,7 +62,8 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
   const last = m.runs.at(-1)
   const current = last && last.head === m.head && last.n !== view.oneshot.measure_restart_after ? last : undefined
   const history = current ? m.runs.slice(0, -1) : m.runs
-  const waiting = !!current && verdictDue(current)
+  const direct = m.next === 'decide'
+  const waiting = !!current && (direct || verdictDue(current))
   // Stopped at the cap: the button hands it to the build agent, no input needed. An input an earlier version
   // disputed this way is the owner's to answer: measured again first.
   const failed = current?.status === 'failed' && !current.input_error
@@ -87,10 +87,10 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
       <DevLock key={repo} view={view} />
       <OneshotEvalBoard view={view} act={act} busy={busy} action={m.plan && <div className="flex flex-wrap items-center gap-3">
         {continuing ? <span role="status">{prePending ? '사전 평가 통과 후 자동으로 리뷰를 시작합니다.' : '리뷰를 시작합니다.'}</span>
-        : <Btn tone="wait" disabled={busy || !!view.working || missing.length > 0 || waiting || (review && prePending)}
+        : <Btn tone={direct ? undefined : 'wait'} disabled={busy || !!view.working || missing.length > 0 || (waiting && !direct) || (review && prePending)}
           onClick={() => void act(() => api.measureStart(repo, m.head, current?.n ?? 0))}>
           {failed ? '빌드 에이전트에게 고치게 하기' : disputed ? '이 값이 맞다 — 빌드 에이전트에게 고치게 하기'
-            : review ? '리뷰 재개' : owner ? '주인 실측 시작' : '자동 실측 시작'}</Btn>}
+            : review ? '리뷰 재개' : direct ? '직접 다시 실측 (선택)' : owner ? '주인 실측 시작' : '자동 실측 시작'}</Btn>}
         {missing.length > 0 && <span className="text-wait">아직 넣지 않은 값: {missing.map((x) => x.id).join(', ')}</span>}
       </div>} />
       {view.stopped && (
@@ -117,8 +117,9 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
         )}
         <section aria-label="실측" className={BOX}>
           <h2 className="text-[15px] font-semibold">
-            {review ? '2. 실측 완료' : waiting ? '2. 주인 실측 — 판정을 기다린다' : owner ? '2. 주인 실측 — 한 번만 한다' : '2. 자동 실측 — 서버가 먼저 잰다'}</h2>
+            {review ? '2. 실측 완료' : direct ? '2. 자동 실측 통과' : waiting ? '2. 주인 실측 — 판정을 기다린다' : owner ? '2. 주인 실측 — 한 번만 한다' : '2. 자동 실측 — 서버가 먼저 잰다'}</h2>
           {review ? <p>{m.plan.episodes.length ? '이전에 주인 실측을 승인했고 수정된 빌드도 자동 실측을 통과했다.' : '이 조각은 별도 실측이 없다.'}</p>
+            : direct ? <p>모든 항목을 통과했습니다. 아래 결과를 확인하고 바로 승인하거나 거절할 수 있습니다. 다시 실측하면 외부 서비스 이용료가 추가로 발생할 수 있습니다.</p>
             : waiting ? <p>주인 실측이 끝났다. 아래 결과를 보고 듣고, 승인하거나 거절한다.</p> : owner ? <>
             <p>사람이 필요 없는 항목은 서버가 모두 통과시켰다. {m.plan.app
               ? '이제 통과한 그 PC 프로그램이 이 화면에 뜨고 소리가 난다. 직접 보고 듣는다.'
@@ -155,7 +156,7 @@ function Measure({ repo, view, busy, act }: { repo: string; view: SpecView; busy
       </>}
       {current && current.status !== 'input' && <details open={waiting}>
         <summary className="cursor-pointer">{current.n}회차 결과 · {said(current)}</summary>
-        <Result repo={repo} run={current} busy={busy} act={act} prePending={prePending} /></details>}
+        <Result local={!!view.oneshot.revision} repo={repo} run={current} waiting={waiting} busy={busy || !!view.working} act={act} prePending={prePending} /></details>}
       {history.length > 0 && (
         <details className="text-muted-foreground">
           <summary>지난 실측 {history.length}회</summary>
@@ -213,11 +214,13 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
   const now = useNow(run ? 1000 : 0)
   const [bestLive, setBestLive] = useState<LivePhase | null>(null)
   if (view.working === 'pre_measure') return null
-  if (view.working !== 'measure') return <section aria-label="실측 중" className={BOX}><p>{view.working === 'build'
-    ? '실측에서 나온 문제를 빌드 에이전트가 이 단계 안에서 고치는 중이다. 고친 커밋이 빌드 검사를 통과하면 서버가 바로 다시 잰다.'
-    : view.working === 'research'
-      ? '같은 이유로 수리가 계속 막혀, 서버가 딥서칭으로 원인을 찾는 중이다. 끝나면 그 답을 들고 빌드 에이전트가 바로 다시 고친다.'
-      : 'PR 초안을 올리는 중이다.'}</p></section>
+  if (view.working !== 'measure') return <section aria-label="실측 중" className={BOX}><p>{view.working === 'triage'
+    ? '명세 모델이 주인의 결함 보고를 읽기 전용으로 해석하는 중이다. 끝나면 구조화된 결함 브리프를 들고 빌드 에이전트가 바로 수리를 시작한다.'
+    : view.working === 'build'
+      ? '실측에서 나온 문제를 빌드 에이전트가 이 단계 안에서 고치는 중이다. 고친 커밋이 빌드 검사를 통과하면 서버가 바로 다시 잰다.'
+      : view.working === 'research'
+        ? '같은 이유로 수리가 계속 막혀, 서버가 딥서칭으로 원인을 찾는 중이다. 끝나면 그 답을 들고 빌드 에이전트가 바로 다시 고친다.'
+        : 'PR 초안을 올리는 중이다.'}</p></section>
   const episode = plan?.episodes.find((e) => e.id === run?.episode)
   const gone = run ? Math.max(0, Math.floor(now / 1000 - run.ts)) : 0
   const measured = (plan?.metrics ?? []).filter((x) => owner || !x.person)
@@ -253,7 +256,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
               {holdersText && <> · 점유: {holdersText}</>}
             </>
             : run.ended ? ' · 재기는 끝났고 프로그램을 닫고 결과를 모으는 중' : run.cut ? ''
-            : run.gpu != null ? ` · GPU 대기 중 — ${typeof run.gpu === 'number' ? `앞에 ${run.gpu}개` : run.gpu}`
+            : run.gpu != null ? ` · 자원 대기 중 — ${typeof run.gpu === 'number' ? `앞에 ${run.gpu}개` : run.gpu}`
             : ' · 프로그램을 띄우는 중'}
           {episode && run.cut && !run.ended && !run.approval && <> · 끝날 때까지 기다린다. 출력이 {episode.minutes}분 동안 전혀 없을 때만 멈춘 것으로 보고 끊는다.</>}
         </p>
@@ -279,7 +282,7 @@ function Measuring({ repo, view, busy, act }: { repo: string; view: SpecView; bu
       )}
       <p className="text-muted-foreground">{run?.chapter_id ? '단독 테스트만으로 전체 실측을 승인하지 않습니다.' : owner
         ? `끝나면: 모든 항목이 기준을 넘으면 ${plan?.clips ? '결과와 클립이 이 화면에 뜨고, 보고 들은 뒤' : '결과가 이 화면에 뜨고, 본 뒤'} 승인하거나 거절한다. 어느 항목이든 기준에 못 미치면 판정 없이 빌드 에이전트가 고친다.`
-        : '모두 통과하면 주인 실측을 요청한다. 이미 승인했다면 바로 리뷰로 넘어간다. 실패한 항목은 빌드 에이전트가 고치고 서버가 다시 잰다.'}
+        : '모두 통과하면 결과를 확인하고 승인할 수 있다. 직접 확인할 항목이 있으면 주인 실측을 먼저 진행한다. 이미 승인했다면 바로 리뷰로 넘어간다.'}
         {' '}실패가 회차 한도에 닿거나 스크립트가 넣은 입력이 틀렸다고 하면 멈추고, 이 화면 위에 이유와 누를 버튼이 뜬다.</p>
     </section>
   )
@@ -318,7 +321,7 @@ function Steps({ steps }: { steps: Step[] }) {
   )
 }
 
-function Input({ repo, head, x, busy, act }: { repo: string; head: string; x: MeasureInput; busy: boolean; act: Act }) {
+export function Input({ repo, head, x, busy, act }: { repo: string; head: string; x: MeasureInput; busy: boolean; act: Act }) {
   const [value, setValue] = useState('')
   const [open, setOpen] = useState(!x.given)
   const label = `${x.id} ${x.what}`
@@ -381,15 +384,15 @@ function Metrics({ run, plan }: { run?: MeasureRun; plan: Metric[] }) {
 const verdictDue = (r: MeasureRun) => r.status === 'owner' && r.mode === 'owner' && !r.owner
 
 const said = (r: MeasureRun) => (r.status === 'stage' ? `${r.chapter_id} 단독 테스트 ${r.stage_passed ? '통과' : '실패'}`
+  : r.status === 'infra_degraded' ? '외부 서비스 장애 · 복구 후 재측정'
   : r.owner ? (r.owner.approve ? '주인 승인' : '주인 거절')
   : r.status === 'owner' ? (r.mode === 'owner' ? '판정 기다림' : '판정하지 않음 — 자동 실측부터 다시') : r.status === 'passed' ? '자동 실측 통과'
     : r.status === 'episodes' ? `${r.from ?? ''}부터 통과 — 처음부터 전체를 다시 잰다`
     : r.status === 'input' ? '넣은 값이 틀렸다고 함 — 주인에게 묻는다' : r.status === 'stale' ? '판정하지 않음'
       : r.mode === 'auto' ? '자동 실측 실패 — 빌드가 고친다' : '실패 — 빌드가 고친다') + (r.comment_error ? ` · ${r.comment_error}` : '')
 
-function Result({ repo, run, busy, act, prePending }: { repo: string; run: MeasureRun; busy: boolean; act: Act; prePending: boolean }) {
+function Result({ repo, run, waiting, busy, act, prePending, local }: { local: boolean; repo: string; run: MeasureRun; waiting: boolean; busy: boolean; act: Act; prePending: boolean }) {
   const [note, setNote] = useState('')
-  const waiting = verdictDue(run)
   return (
     <section aria-label="실측 결과" className={BOX}>
       <h2 className="text-[15px] font-semibold">3. 결과 — {run.n}회째 · {said(run)}</h2>
@@ -398,6 +401,10 @@ function Result({ repo, run, busy, act, prePending }: { repo: string; run: Measu
         <p className="tabular-nums">에피소드: {run.episodes.map((e) => `${e.id} ${e.ok ? '통과' : '실패'}`).join(' → ')}
           {run.episode && <> · <span className="font-mono">{run.episode}</span>에서 멈췄다</>}</p>
       )}
+      {run.episodes?.map(e => e.latency_retry && <p key={e.id} className="text-muted-foreground">
+        {e.id} · 첫 실측에서 {Object.entries(e.latency_retry.timings).map(([k, v]) => `${k} ${v}초`).join(', ')}로
+        {' '}기준 {e.latency_retry.max_step_seconds}초를 넘어 이 에피소드만 한 번 더 실측했습니다.
+      </p>)}
       {run.notes && <p className="whitespace-pre-wrap">{run.notes}</p>}
       {run.ear && <p aria-label="소리 평가 결과">귀 · {run.ear.model} · {run.ear.windows}개 구간
         {' '}· 큰 문제 {run.ear.majors}개 · 작은 문제 {run.ear.minor}개</p>}
@@ -441,13 +448,13 @@ function Result({ repo, run, busy, act, prePending }: { repo: string; run: Measu
       {waiting && (
         <form className="flex flex-col gap-2" onSubmit={(e) => e.preventDefault()}>
           <label className="flex flex-col gap-1">
-            <span>들어 본 느낌 (거절하면 무엇이 틀렸는지 꼭 적는다)</span>
+            <span>확인 의견 (거절하면 무엇이 틀렸는지 꼭 적는다)</span>
             <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} maxLength={2000}
               className="rounded-md border border-input bg-background px-2 py-1 text-foreground max-[560px]:text-base" />
           </label>
           <div className="flex flex-wrap gap-2">
             {prePending && <span className="text-wait">사전 측정 평가를 통과하면 승인할 수 있습니다.</span>}
-            <Btn tone="wait" disabled={busy || prePending} onClick={() => void act(() => api.measureDecide(repo, run, true, note))}>승인 — 리뷰로</Btn>
+            <Btn tone="wait" disabled={busy || prePending} onClick={() => void act(() => api.measureDecide(repo, run, true, note))}>{local ? '실측 승인 · 리뷰 통과 후 PR 게시' : '승인 — 리뷰로'}</Btn>
             <Btn tone="danger" disabled={busy || !note.trim()}
               onClick={() => void act(() => api.measureDecide(repo, run, false, note))}>거절 — 빌드가 고친다</Btn>
           </div>
@@ -460,69 +467,148 @@ function Result({ repo, run, busy, act, prePending }: { repo: string; run: Measu
 const WHY: Record<Conflict['why'], string> = {
   replaced: '빌더가 이 영역의 방식을 한 번 통째로 바꿨는데도 리뷰가 또 거절했다.',
   answered: '빌더가 두 회차 동안 증거와 고정 테스트로 답했는데도 리뷰가 또 거절했다.',
+  stalled: '이전 결정 뒤에도 같은 영역이 반복 거절되어 수렴하지 않고 있다.',
 }
-const KEEP: { id: Keep; label: string; note: string }[] = [
-  { id: 'review', label: '리뷰어 쪽', note: '빌더가 지적대로 고친다' },
-  { id: 'build', label: '빌더 쪽', note: '지금 코드가 맞다 — 리뷰가 다시 막지 않는다' },
-  { id: 'owner', label: '직접 정함', note: '어떻게 할지 적는다' },
-]
-
-/** The areas only the owner can settle (`oneshot_review.rule`): each side's words, then one choice per area. */
+/** Autonomous conflict arbitration surface: technical disputes stay with the RRSI-aware arbiter; the owner only
+ *  picks product-policy options explicitly escalated by the arbiter (no inconsistent "reviewer vs builder" picking). */
 function Conflicts({ repo, view, busy, act }: { repo: string; view: SpecView; busy: boolean; act: Act }) {
   const conflicts = view.oneshot.conflicts ?? []
   const head = view.oneshot.reviews?.at(-1)?.head ?? ''
-  const [picked, setPicked] = useState<Record<string, { keep?: Keep; note: string }>>({})
-  const ready = conflicts.every((c) => picked[c.key]?.keep && (picked[c.key]?.keep !== 'owner' || picked[c.key]?.note.trim()))
-  const set = (key: string, part: { keep?: Keep; note?: string }) =>
-    setPicked((p) => ({ ...p, [key]: { note: p[key]?.note ?? '', keep: p[key]?.keep, ...part } }))
+  // choice: either an arbiter_options index (`0..3`) or `'custom'` (direct owner product instruction).
+  const [picked, setPicked] = useState<Record<string, { choice?: number | 'custom'; note: string }>>({})
+  const arbitrating = view.working === 'arbiter'
+  const hasPolicyChoices = conflicts.length > 0 && conflicts.every((c) => (c.arbiter_options?.length ?? 0) >= 2)
+  const resolved = (c: Conflict): { keep: Keep; note: string } | null => {
+    const cur = picked[c.key]
+    if (!cur) return null
+    if (cur.choice === 'custom') {
+      const note = cur.note.trim()
+      return note ? { keep: 'owner', note } : null
+    }
+    if (typeof cur.choice === 'number') {
+      const opt = c.arbiter_options?.[cur.choice]
+      if (!opt) return null
+      const extra = cur.note.trim()
+      return { keep: opt.keep, note: extra ? `${opt.note}\n\n추가 지시: ${extra}` : opt.note }
+    }
+    return null
+  }
+  const ready = conflicts.length > 0 && conflicts.every((c) => resolved(c) !== null)
+  const set = (key: string, part: { choice?: number | 'custom'; note?: string }) =>
+    setPicked((p) => ({ ...p, [key]: { note: p[key]?.note ?? '', choice: p[key]?.choice, ...part } }))
   return (
     <div className={PAD}>
       <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold">주인 결정</h1>
-        <p className="text-muted-foreground">빌더와 리뷰가 같은 곳에서 계속 맞선다. 양쪽 근거를 읽고 영역마다 하나를 고른다.</p>
+        <h1 className="text-xl font-semibold">
+          {arbitrating ? '충돌 자동 중재 중' : hasPolicyChoices ? '제품 정책 선택' : '충돌 자동 중재 대기'}
+        </h1>
+        <p className="text-muted-foreground">
+          {arbitrating
+            ? '독립 중재 에이전트가 양쪽 근거·코드·RRSI 이력을 검토해 기술적 결정을 내리고 있습니다. 제품 정책 선택만 주인에게 묻습니다.'
+            : hasPolicyChoices
+              ? '중재 에이전트가 제품·요구사항 방향 선택이 필요하다고 판단한 항목입니다. 아래 선택지 중 하나를 골라 주세요.'
+              : '기술 갈등은 사람이 리뷰어·빌더를 임의로 고르지 않고 중재 에이전트가 RRSI 이력을 바탕으로 일관되게 결정합니다.'}
+        </p>
       </header>
-      {conflicts.map((c) => (
-        <article key={c.key} className={BOX}>
-          <h2 className="text-[15px] font-semibold">{c.area}</h2>
-          <p className="text-muted-foreground">{WHY[c.why]}</p>
-          <div className="grid grid-cols-2 gap-3 max-[900px]:grid-cols-1">
-            <div className="flex flex-col gap-2">
-              <h3 className="font-medium">리뷰어가 본 것</h3>
-              {c.findings.map((f, i) => (
-                <p key={i} className="rounded-md bg-secondary/40 px-3 py-2">
-                  <span className="font-mono text-[13px]">[{f.severity}] {f.location}</span><br />{f.reason}
-                  {f.evidence && <><br /><span className="text-muted-foreground">근거: {f.evidence}</span></>}
-                </p>
-              ))}
-            </div>
-            <div className="flex flex-col gap-2">
-              <h3 className="font-medium">빌더의 답</h3>
-              {c.answers.length ? c.answers.map((a, i) => (
-                <p key={i} className="rounded-md bg-secondary/40 px-3 py-2">
-                  <span className="font-mono text-[13px]">{a.round}회차 · {a.location}</span><br />{a.evidence}
-                  <br /><span className="text-muted-foreground">고치면 깨지는 것: {a.breaks.join(', ')} · 고정 테스트 {a.test}</span>
-                </p>
-              )) : <p className="text-muted-foreground">답 없이 방식을 바꿨다.</p>}
-            </div>
-          </div>
-          <fieldset className="flex flex-col gap-2">
-            <legend className="sr-only">{c.area} 결정</legend>
-            {KEEP.map((k) => (
-              <label key={k.id} className="flex items-baseline gap-2">
-                <input type="radio" name={`keep-${c.key}`} checked={picked[c.key]?.keep === k.id} onChange={() => set(c.key, { keep: k.id })} />
-                <span className="font-medium">{k.label}</span><span className="text-muted-foreground">{k.note}</span>
-              </label>
-            ))}
-            <textarea aria-label={`${c.area} 메모`} rows={2} maxLength={2000} value={picked[c.key]?.note ?? ''}
-              placeholder={picked[c.key]?.keep === 'owner' ? '어떻게 할지 적는다' : '덧붙일 말 (없어도 된다)'}
-              onChange={(e) => set(c.key, { note: e.target.value })}
-              className="rounded-md border border-input bg-background px-2 py-1 text-foreground max-[560px]:text-base" />
-          </fieldset>
-        </article>
-      ))}
-      <Btn tone="wait" className="self-start" disabled={busy || !ready || !conflicts.length}
-        onClick={() => void act(() => api.rule(repo, head, Object.fromEntries(conflicts.map((c) => [c.key, {
-          keep: picked[c.key]!.keep!, note: picked[c.key]?.note ?? '' }]))))}>결정 보내기</Btn>
+      {conflicts.map((c) => {
+        const opts = c.arbiter_options ?? []
+        const cur = picked[c.key]
+        return (
+          <article key={c.key} className={BOX}>
+            <h2 className="text-[15px] font-semibold">{c.area}</h2>
+            <p className="text-muted-foreground">{WHY[c.why]}</p>
+            {c.arbiter_note && (
+              <p className="rounded-md border border-border bg-secondary/40 px-3 py-2 text-sm">
+                <span className="font-medium">중재 에이전트 분석: </span>{c.arbiter_note}
+              </p>
+            )}
+            {c.arbiter_error && (
+              <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                자동 중재 실행 오류: {c.arbiter_error}
+              </p>
+            )}
+            <details className="rounded-md border border-border/60 px-3 py-2">
+              <summary className="cursor-pointer text-sm font-medium text-muted-foreground">
+                기술 근거 보기 (리뷰어 {c.findings.length}건 · 빌더 답 {c.answers.length}건)
+              </summary>
+              <div className="mt-2 grid grid-cols-2 gap-3 max-[900px]:grid-cols-1">
+                <div className="flex flex-col gap-2">
+                  <h3 className="font-medium">리뷰어가 본 것</h3>
+                  {c.findings.map((f, i) => (
+                    <p key={i} className="rounded-md bg-secondary/40 px-3 py-2 text-sm">
+                      <span className="font-mono text-[13px]">[{f.severity}] {f.location}</span><br />{f.reason}
+                      {f.evidence && <><br /><span className="text-muted-foreground">근거: {f.evidence}</span></>}
+                    </p>
+                  ))}
+                </div>
+                <div className="flex flex-col gap-2">
+                  <h3 className="font-medium">빌더의 답</h3>
+                  {c.answers.length ? c.answers.map((a, i) => (
+                    <p key={i} className="rounded-md bg-secondary/40 px-3 py-2 text-sm">
+                      <span className="font-mono text-[13px]">{a.round}회차 · {a.location}</span><br />{a.evidence}
+                      <br /><span className="text-muted-foreground">고치면 깨지는 것: {a.breaks.join(', ')} · 고정 테스트 {a.test}</span>
+                    </p>
+                  )) : <p className="text-sm text-muted-foreground">답 없이 방식을 바꿨다.</p>}
+                </div>
+              </div>
+            </details>
+            {!arbitrating && opts.length >= 2 && (
+              <fieldset className="flex flex-col gap-2">
+                <legend className="text-sm font-medium">{c.area} 제품 방향 선택</legend>
+                {opts.map((opt, idx) => (
+                  <label key={idx} className="flex items-baseline gap-2 rounded-md border border-border/70 px-3 py-2">
+                    <input type="radio" name={`choice-${c.key}`} checked={cur?.choice === idx}
+                      onChange={() => set(c.key, { choice: idx })} />
+                    <span className="flex flex-col gap-0.5">
+                      <span className="font-medium">
+                        {opt.label}{idx === 0 && <span className="ml-1.5 rounded bg-secondary px-1.5 py-0.5 text-xs">권장</span>}
+                      </span>
+                      <span className="text-sm text-muted-foreground">{opt.summary}</span>
+                    </span>
+                  </label>
+                ))}
+                <label className="flex items-baseline gap-2 rounded-md border border-border/70 px-3 py-2">
+                  <input type="radio" name={`choice-${c.key}`} checked={cur?.choice === 'custom'}
+                    onChange={() => set(c.key, { choice: 'custom' })} />
+                  <span className="font-medium">직접 방향 지시</span>
+                  <span className="text-sm text-muted-foreground">위 선택지 외의 제품 정책을 직접 적습니다</span>
+                </label>
+                <textarea aria-label={`${c.area} 메모`} rows={2} maxLength={2000} value={cur?.note ?? ''}
+                  placeholder={cur?.choice === 'custom' ? '원하는 제품 방향을 적는다' : '덧붙일 조건 (없어도 된다)'}
+                  onChange={(e) => set(c.key, { note: e.target.value })}
+                  className="rounded-md border border-input bg-background px-2 py-1 text-foreground max-[560px]:text-base" />
+              </fieldset>
+            )}
+            {!arbitrating && opts.length < 2 && (
+              <details className="rounded-md border border-border/60 px-3 py-2">
+                <summary className="cursor-pointer text-sm text-muted-foreground">
+                  비상 수동 지시 (중재 에이전트 재실행 대신 직접 방향을 적을 때만 사용)
+                </summary>
+                <div className="mt-2 flex flex-col gap-2">
+                  <textarea aria-label={`${c.area} 비상 지시`} rows={2} maxLength={2000} value={cur?.note ?? ''}
+                    placeholder="직접 방향을 적으면 중재 에이전트 대신 이 지침으로 진행합니다"
+                    onChange={(e) => set(c.key, { choice: 'custom', note: e.target.value })}
+                    className="rounded-md border border-input bg-background px-2 py-1 text-foreground max-[560px]:text-base" />
+                </div>
+              </details>
+            )}
+          </article>
+        )
+      })}
+      {!arbitrating && (
+        <div className="flex flex-wrap items-center gap-2">
+          {!hasPolicyChoices && (
+            <Btn tone="wait" disabled={busy || !conflicts.length}
+              onClick={() => void act(() => api.arbitrate(repo))}>자동 중재 다시 실행</Btn>
+          )}
+          {(hasPolicyChoices || ready) && (
+            <Btn tone={hasPolicyChoices ? 'wait' : undefined} disabled={busy || !ready}
+              onClick={() => void act(() => api.rule(repo, head, Object.fromEntries(conflicts.map((c) => [c.key, resolved(c)!]))))}>
+              결정 보내기
+            </Btn>
+          )}
+        </div>
+      )}
     </div>
   )
 }

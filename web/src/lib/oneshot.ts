@@ -1,4 +1,5 @@
-import { get, json, post, type ChoiceQuestion } from '@/lib/api'
+import { get, json, post, scoped, type ChoiceQuestion } from '@/lib/api'
+import { request } from '@/lib/mobile'
 import type { Run as UiRun } from '@/components/UiImprove'
 
 /** A `choices` question answered, as the owner saw it (`oneshot_tell.Asked`). */
@@ -58,7 +59,7 @@ export type SlicePlan = {
 }
 export type Slice = SlicePlan & {
   status: 'queued' | 'active' | 'measure' | 'review' | 'merging' | 'merged' | 'paused' | 'stopped'
-  stage: string; working?: string | null; stopped?: SpecSummary['stopped']
+  stage: string; working?: string | null; stopped?: SpecSummary['stopped']; superseded_by?: string
   pr?: { number: number; url: string } | null; review?: { verdict: string } | null
 }
 export type RescueOptions = {
@@ -116,7 +117,7 @@ export type Call = { id: string; target: string; runs: number; tests: string[] }
  * changed since the last one because the repairs did not converge (`oneshot_review.ruled`). */
 export type Review = {
   verdict: 'approve' | 'refuse'; head: string; ts?: number; added?: number; focus?: 'full' | 'narrow'
-  findings: { location: string; severity: string; reason: string; evidence?: string; area?: string; device?: unknown }[]
+  findings: { location: string; severity: string; reason: string; evidence?: string; area?: string; repro?: string; device?: unknown }[]
 }
 /** One look at the built screens (`oneshot_critique.judged`); `clean` has no high finding. */
 export type Critique = {
@@ -124,7 +125,7 @@ export type Critique = {
   findings: { route: string; viewport: string; state: string; what: string; severity: string }[]
 }
 /** One phone the run's own ADB server lists (`android_phone.listed`). */
-export type Handset = { serial: string; state: string; model: string }
+export type Handset = { serial: string; state: string; model: string; transport?: 'usb' | 'wifi' }
 /** What a phone round installed and whether it is gone again (`oneshot_phone.recorded`). */
 export type Owned = {
   serial: string; model: string; packages: string[]; state: string; left: string[]; unsure?: string[]; dump?: boolean
@@ -147,7 +148,7 @@ export function ownedNotice(r: Owned): string {
 }
 /** The phone round before R3 (`oneshot_phone`): `waiting` for the owner's pick, then its last outcome. */
 export type PhoneRound = {
-  status: string; detail?: string; serial?: string; keep?: boolean; round?: number; model?: string
+  status: string; detail?: string; serial?: string; keep?: boolean; emulator?: boolean; round?: number; model?: string
   findings?: { screen: string; state: string; what: string; severity: string }[]
   timing?: { frames: number | null; janky_percent: number | null; p50_ms: number | null; p90_ms: number | null }
   memory_kb?: number | null
@@ -172,10 +173,12 @@ export type PcRound = {
 }
 /** One step the owner takes, in one window (`oneshot_measure.step_problem`); the build agent writes them. */
 export type Step = { window: string; do: string; see: string; url?: string; copy?: string; metrics?: string[] }
-export type MeasureInput = { id: string; what: string; kind: 'secret' | 'text'; env: string; guide: Step[]; given: boolean }
+export type MeasureInput = { id: string; what: string; kind: 'secret' | 'text'; env: string; guide: Step[]; given: boolean; resolve?: { kind: string } }
 type Spend = {
   usd?: number; seconds?: number; calls?: number; unknown?: number
   measured_usd?: number; estimated_usd?: number; subscription_calls?: number; legacy_usd?: number
+  usage?: Record<string, { turns: number; seconds: number; tools: number; searches: number
+    reported?: number; partial?: number; input?: number; output?: number; cached?: number; prompt_chars: number }>
 }
 export type Metric = {
   id: string; what: string; unit: string; requirements: string[]; calls: string[]
@@ -191,10 +194,11 @@ export type ScenarioApproval = {
 export type AiEvaluation = 'auto' | 'on' | 'off'
 export type MeasureRun = {
   ai_skipped?: boolean
-  n: number; head: string; ts: number; chapter_id?: string; stage_passed?: boolean; status: 'stage' | 'owner' | 'passed' | 'episodes' | 'failed' | 'input' | 'stale'; code?: number | null
+  n: number; head: string; ts: number; chapter_id?: string; stage_passed?: boolean; status: 'stage' | 'owner' | 'passed' | 'episodes' | 'failed' | 'input' | 'stale' | 'infra_degraded'; code?: number | null
   mode?: 'auto' | 'owner'
   /** Plan 18: the episode it started from, each episode it ran in order, and the one it stopped at. */
   from?: string; episodes?: { id: string; ok: boolean; ai_skipped?: boolean; owner?: { approve: boolean; note: string }
+    latency_retry?: { max_step_seconds: number; timings: Record<string, number> }
     eye?: MeasureRun['eye']; ear?: MeasureRun['ear']; error?: string }[]; episode?: string | null
   metrics?: (Metric & { value: number | boolean | null; ok: boolean })[]; notes?: string; error?: string
   input_error?: { input: string; why: string }; clips?: string[]; tail?: string
@@ -240,8 +244,8 @@ export type MeasureView = {
           episodes: { id: string; what: string; metrics: string[]; minutes: number
             evaluation?: { target: string; gate: string; criteria: string[]; min_score?: number; retry?: string | string[]; ai_skipped?: boolean } }[] } | null
   error: string; runs: MeasureRun[]; pr: { number: number; url: string } | null; head: string
-  /** The measurement [실측 시작] runs next: the server's own until it passes, then the owner's once. */
-  next: 'auto' | 'owner' | 'review'
+  /** A complete automated pass can go directly to a verdict, with a live rerun still available. */
+  next: 'auto' | 'owner' | 'decide' | 'review'
   /** The most recent failed episode. Its retry rule determines the next starting point. */
   episode_from?: string | null
   /** The measurement running now (`oneshot_kept.shown`): its number, whose, its start in epoch seconds, while its
@@ -253,16 +257,29 @@ export type MeasureView = {
     live?: LivePhase | null; episode?: string; chapter_id?: string; approval?: ScenarioApproval } | null
 }
 /** An area the builder and the review could not both meet (`oneshot_review.conflicted`). */
+export type ArbiterOption = { label: string; summary: string; keep: Keep; note: string }
 export type Conflict = {
-  key: string; area: string; why: 'replaced' | 'answered'
+  key: string; area: string; why: 'replaced' | 'answered' | 'stalled'
   findings: { location: string; severity: string; reason: string; evidence?: string; breaks?: string[] }[]
   answers: { round: number; location: string; evidence: string; test: string; breaks: string[] }[]
+  arbiter_note?: string; arbiter_error?: string; arbiter_options?: ArbiterOption[]
 }
 export type Keep = 'review' | 'build' | 'owner'
 /** The turn running now (`oneshot.turned`, `oneshot_build.send`): a work turn carries `turn`. */
 /** A model call's progress (`oneshot.ask`): when it last moved, what it last did, how much answer it wrote, and
  * the provider's capacity wait while the host holds the call ("" once the model moves again). */
+type Experiment = {
+  round: number; stage: string; method: 'reuse' | 'boundary' | 'simplify' | 'alternative'
+  budget: number; targets: string[]; incumbent: string; explore: boolean
+}
+type Evidence = Experiment & {
+  ts: number; head: string; seconds: number; tokens: number | null; partial?: boolean; probe?: string
+  verdict: 'accepted' | 'rejected' | 'interrupted' | 'pending' | 'blocked'
+  evaluation?: { level: number; evidence: string; failed?: string[] } | null
+  checks?: { suite?: 'full' | 'review'; count?: number; skipped?: number; red?: number[] }
+}
 export type Inflight = {
+  experiment?: Experiment
   /** `model`: the id the turn was sent to, whatever its provider; older runs may omit it. */
   role: string; model?: string; effort?: string; sent: number; seen?: number; turn?: string
   moved?: number; doing?: string; wrote?: number; waiting?: string
@@ -309,7 +326,20 @@ export type FakeReviewView = {
   has_other_findings: boolean; other_count: number; trapped_defects_count: number
 }
 export type Inspection = { open: boolean; attached_to_measurement: boolean; head: string | null; url: string | null }
+export type RevisionPreview = {
+  branch: string; digest: string; current: string; base: string; head: string; files: string[]; pending: string[]; slices: string[]
+}
+export type ProposalOption = {
+  id: string; label: string; summary: string; tradeoff: string; recommended?: boolean
+  action_scope: 'design' | 'fixtures' | 'plan' | 'timing' | 'keep_strict'; instruction: string
+}
+export type ProposalCard = {
+  card_id: string; escalation_ts: number; scope: string; reason_code: string
+  plain_status: 'polishing' | 'fallback' | 'ready'; title: string; problem_plain: string; evidence_plain: string
+  options: ProposalOption[]; technical_details: Record<string, unknown>
+}
 export type SpecView = SpecSummary & {
+  exclusion_conflict?: string
   dev_lock?: { required: boolean; configured: boolean }
   design_review?: string | null
   req_confirm?: ReqConfirmView | null
@@ -323,7 +353,8 @@ export type SpecView = SpecSummary & {
   /** A higher model's design change the run stopped on, held for the owner (`oneshot_stuck.proposal`). */
   maintenance?: { can_resume: boolean; can_check: boolean; can_confirm_ready: boolean; needs_server_update: boolean
     reason: string; target: string; handoff_id?: number | null } | null
-  proposal?: { ts: number; text: string; limit?: number; blocks_resume?: boolean; fixtures_only?: boolean; pin_conflict?: boolean; condition: string; scope?: string
+  auto_co_evolutions?: { ts: number; scope: string; targets: string[]; summary: string }[]
+  proposal?: { ts: number; card?: ProposalCard | null; text: string; limit?: number; blocks_resume?: boolean; fixtures_only?: boolean; pin_conflict?: boolean; condition: string; scope?: string
     kind?: string; requires_update?: boolean
     editing?: 'needed' | 'running' | 'ready' | 'failed'; original?: string; edit_error?: string; pin_details?: string } | null
   /** No turn runs: stopped before the PR, or past it with the work stopped (`oneshot_switch.switchable`). */
@@ -333,10 +364,13 @@ export type SpecView = SpecSummary & {
   lost?: Lost | null
   oneshot: {
     run?: string; slices?: Slice[]; screen?: { branch: string }
+    features?: Feature[] | null
+    revision?: RevisionPreview & { checkpoint: string }
+    source_exclusions?: { ts: number; terms: string[]; env?: string[] }[]
     fixes?: (Slice & { slice: string; resume_slice: string })[]
     auto_merge?: { run: string; r1_round?: number; rescue?: true }
     slice_merge?: { run: string; r1_round?: number; rescue?: true; auto_merge: false }
-    rescue?: { from_head: string; pr1_close_error?: string }; built_head?: string; tests_head?: string
+    rescue?: { from_head: string; pr1_close_error?: string }; built_head?: string; tests_head?: string; review_head?: string | null
     pause_for_rescue?: boolean
     ai_eval?: AiEvaluation
     sentence: string; models?: Partial<Models>; talk?: Talk[]; attempts?: number; critiques?: Critique[]
@@ -352,6 +386,7 @@ export type SpecView = SpecSummary & {
     critique_base?: number
     /** Several kinds: where a kind's own count restarted after its cap stop. */
     critique_bases?: Record<string, number>
+    rrsi?: { selected?: string; history: Evidence[] }
     inflight?: Inflight | null; reviews?: Review[]; refused?: number; cases?: string[][]
     /** The owner's words mid-build: waiting for the design, and each set the design was rewritten from. */
     tell_pending?: { text: string; stage: string; answers?: boolean; review_key?: string }[]
@@ -369,7 +404,8 @@ export type SpecView = SpecSummary & {
     r1?: Gate; r2?: Gate; r3?: Gate; front?: { tokens: { palettes: Palette[] } }; phone?: PhoneRound; pc?: PcRound
     owed?: { id: string; kind: string; source?: string; requirement: string; check: string }[]
     reading?: Record<string, { round: number; seconds: number | null; opened: string[]; edited: string[] }[]>
-    conflicts?: Conflict[] | null; rulings?: Record<string, { area: string; keep: Keep; note: string; round: number }>
+    conflicts?: Conflict[] | null
+  rulings?: Record<string, { area: string; keep: Keep; note: string; round: number; by?: 'arbiter' | 'owner'; verification?: string[]; alternatives?: string[] }>
   }
   measure?: MeasureView
   requirements?: { id: string; text: string; status: string; kinds?: string[] }[]
@@ -459,6 +495,15 @@ export const api = {
   pinChapterCause: (repo: string, run_n: number, chapter_id: string | null, note?: string) =>
     post(`${base(repo)}/chapters/pin-cause`, { run_n, chapter_id, note }).then(chapterResponse),
   view: (repo: string) => get(base(repo), repo).then(answer),
+  async viewIfChanged(repo: string, etag = '', signal?: AbortSignal) {
+    const url = base(repo)
+    const headers = await scoped(url, repo)
+    if (etag) headers['If-None-Match'] = etag
+    const response = await request(url, { headers, signal, cache: 'no-store' })
+    const tag = response.headers.get('ETag')
+    if (response.status === 304) return { unchanged: true as const, etag: tag ?? etag }
+    return { unchanged: false as const, view: await answer(response), etag: tag ?? '' }
+  },
   rescuePreview: (repo: string, options: RescueOptions) => {
     const query = new URLSearchParams()
     if (options.checkpoint) query.set('checkpoint', options.checkpoint)
@@ -478,6 +523,11 @@ export const api = {
     return answer(r)
   },
   say: (repo: string, text: string) => post(`${base(repo)}/say`, { text }).then(answer),
+  revision: (repo: string, branch: string) =>
+    get(`${base(repo)}/revision?branch=${encodeURIComponent(branch)}`, repo).then(r => json<RevisionPreview>(r, '변경 미리보기')),
+  integrate: (repo: string, plan: RevisionPreview, text: string) =>
+    post(`${base(repo)}/revision`, { branch: plan.branch, digest: plan.digest, text }, 'POST', repo).then(answer),
+  exclude: (repo: string, run: string, terms: string[]) => post(`${base(repo)}/exclusions`, { run, terms }).then(answer),
   // The owner's words to the build agent mid-build (`oneshot_tell.tell`).
   // `asked`: the work-log questions the words answer, each with its options (`oneshot_tell.Asked`); `turn`: theirs.
   // `defect`: a fault the owner saw in the program, which goes to the build agent and never through the design model.
@@ -491,6 +541,8 @@ export const api = {
   // A stuck run (`oneshot_stuck`): its running work turn stopped, and a held proposal put into the design.
   // `turn`: the work turn the screen shows (`inflight.turn`); the server refuses a later one on the same tree.
   stop: (repo: string, turn: string) => post(`${base(repo)}/stop`, { turn }).then(answer),
+  proposalDecide: (repo: string, card: ProposalCard, option_id: string, note: string) =>
+    post(`${base(repo)}/proposal/decide`, { ts: card.escalation_ts, card_id: card.card_id, option_id, note }).then(answer),
   proposalApply: (repo: string, ts: number, text: string, mode?: 'maintenance' | 'build') =>
     post(`${base(repo)}/proposal/apply`, { ts, text, mode }).then(answer),
   proposalShorten: (repo: string, ts: number, retry = false) => post(`${base(repo)}/proposal/shorten`, { ts, retry })
@@ -519,6 +571,7 @@ export const api = {
   board: (repo: string, frequency: Record<string, Freq>, first_screen: string | Record<string, string>, direct?: boolean) =>
     post(`${base(repo)}/board`, { frequency, first_screen, ...(direct && { direct }) }).then(answer),
   uiReopenBoard: (repo: string, rid: string) => post(`${base(repo)}/ui/reopen-board`, { rid }).then(answer),
+  uiRedesign: (repo: string) => post(`${base(repo)}/ui/redesign`, {}).then(answer),
   uiAdopt: (repo: string, rid: string, cid: number) => post(`${base(repo)}/ui/adopt`, { rid, cid }).then(answer),
   decide: (repo: string, gate: string, body: object) => post(`${base(repo)}/${gate}`, body, 'POST', repo).then(answer),
   // A need given or taken back on the R1 sheet the owner sees (`source`); a kept secret removed at any stage.
@@ -529,7 +582,12 @@ export const api = {
   forget: (repo: string, env: string) => post(`${base(repo)}/secrets/${env}`, undefined, 'DELETE').then(answer),
   phones: (repo: string) => get(`${base(repo)}/phone/devices`)
     .then((r) => json<{ devices: Handset[]; owned: Owned[] }>(r, '연결된 휴대폰')),
-  phone: (repo: string, serial: string, keep: boolean) => post(`${base(repo)}/phone`, { serial, keep }).then(answer),
+  phonePair: (repo: string, address: string, code: string) => post(`${base(repo)}/phone/pair`, { address, code })
+    .then((r) => json<{ ok: boolean; address: string; detail: string }>(r, '휴대폰 페어링')),
+  phoneConnect: (repo: string, address: string) => post(`${base(repo)}/phone/connect`, { address })
+    .then((r) => json<{ devices: Handset[]; owned: Owned[] }>(r, '휴대폰 연결')),
+  phone: (repo: string, serial: string, keep: boolean, emulator = false) =>
+    post(`${base(repo)}/phone`, { serial, keep, emulator }).then(answer),
   stopPhone: (repo: string) => post(`${base(repo)}/phone/stop`, {}).then(answer),
   // The owner's one-time approval of the round exactly as `plan` showed it, whole (`oneshot_pc.approve`).
   approvePc: (repo: string, plan: PcPlan, surface: boolean) =>
@@ -561,6 +619,8 @@ export const api = {
   clip: (repo: string, n: number, name: string) => `${base(repo)}/measure/${n}/clips/${encodeURIComponent(name)}`,
   rule: (repo: string, head: string, rulings: Record<string, { keep: Keep; note: string }>) =>
     post(`${base(repo)}/conflict`, { head, rulings }).then(answer),
+  arbitrate: (repo: string) =>
+    post(`${base(repo)}/conflict/arbitrate`, {}).then(answer),
   budgetApply: (repo: string, body: BudgetApplyPayload) =>
     post(`${base(repo)}/budget/apply`, body).then(answer),
 }
@@ -571,7 +631,7 @@ export const STAGES: { id: string; label: string; kind: 'talk' | 'gate' | 'auto'
   { id: 'r1', label: 'R1 백엔드 설계', kind: 'gate' }, { id: 'slices', label: '조각 머지', kind: 'auto' },
   { id: 'tests', label: '계약 테스트', kind: 'auto' },
   { id: 'build', label: '백엔드 빌드', kind: 'auto' }, { id: 'measure', label: '진짜 환경 실측', kind: 'gate' },
-  { id: 'review', label: '백엔드 리뷰', kind: 'auto' }, { id: 'conflict', label: '주인 결정', kind: 'gate' },
+  { id: 'review', label: '백엔드 리뷰', kind: 'auto' }, { id: 'conflict', label: '충돌 중재', kind: 'gate' },
   { id: 'split', label: '기능 나누기', kind: 'auto' }, { id: 'board', label: '기능 보드', kind: 'talk' },
   { id: 'frontend', label: '화면 설계', kind: 'auto' }, { id: 'r2', label: 'R2 화면 설계', kind: 'gate' },
   { id: 'build-front', label: '프런트엔드 빌드', kind: 'auto' }, { id: 'critique', label: '화면 비평', kind: 'auto' },
@@ -598,7 +658,7 @@ export const STOP: Record<string, string> = {
   budget: '예상 비용 견적서 승인 필요',
   maintenance: '유지보수 또는 환경 확인이 필요합니다',
   disk: '디스크 여유 공간이 부족하거나 비정상적인 대용량 쓰기가 감지되어 멈췄다',
-  block: '모델 답을 쓸 수 없었다', restart: '서버가 다시 켜져 멈췄다', tests: '계약 테스트를 쓰지 못했다',
+  block: '진행이 멈췄습니다', restart: '서버가 다시 켜져 멈췄다', tests: '계약 테스트를 쓰지 못했다',
   gate: '빌드가 검사를 통과하지 못했다', review: '백엔드 리뷰가 라운드 상한까지 거절했다', critique: '화면 비평이 멈췄다',
   kind: '이 종류는 여기까지', rekind: '고른 종류로는 만들 수 없는 요구', toolchain: '쓰기로 한 도구가 이 PC 에 없다',
   measure: '실측이 멈췄다', 'measure-input': '실측에 넣은 값이 틀렸다', fake: '고정한 계약 테스트에 가짜가 있다',

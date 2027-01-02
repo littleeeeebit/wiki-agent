@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -37,7 +39,7 @@ SHOT_NAME = re.compile(r"S[1-9]\d*-(desktop|phone|window)\.png")
 WINDOW_FILL = 0.9   # a PC preview's picture spans at least this much of each side of the card's window
 
 router = APIRouter()
-WEBAPP_BOARD = None   # set by `oneshot_ui` to hand webapp boards to the `[화면 개선]` pipeline
+WEBAPP_BOARD = None   # set by `oneshot_ui` to hand all boards to the `[화면 개선]` pipeline
 
 
 # -- S5 the feature split ---------------------------------------------------------------------
@@ -253,6 +255,24 @@ def frame(o: dict, kind: str) -> tuple[str, tuple[int, int], object, str, str]:
             "창", f"{width}×{height}px")
 
 
+def _android_command(command: str, root: Path) -> str:
+    """Invoke local preview wrappers explicitly and leave PATH tools to the Android environment."""
+
+    parts = oneshot_build.commands(command)
+    for i, part in enumerate(parts):
+        word, rest = oneshot_build.word_of(part)
+        if not word or Path(word).is_absolute():
+            continue
+        program = (root / word).resolve()
+        if not program.is_relative_to(root):
+            raise ValueError(f"미리보기 명령이 프로젝트 밖을 가리킨다: {word}")
+        if program.is_file() and (os.name == "nt" or "/" not in word):
+            lead = part[:len(part) - len(part.lstrip())]
+            call = "& " + oneshot_build.literal(str(program)) if os.name == "nt" else shlex.quote("./" + word)
+            parts[i] = lead + call + rest
+    return "&&".join(parts)
+
+
 def photographed(spec: dict, kind: str, preview: dict, folder: Path) -> None:
     """A native kind's mocks drawn by the stack's own preview tool: the reviewed HEAD unpacked into a folder of
     that kind's own, so two kinds' sources never share a path, the mock files added and the preview command run
@@ -284,9 +304,10 @@ def photographed(spec: dict, kind: str, preview: dict, folder: Path) -> None:
                 raise ValueError(f"목업 파일 자리가 프로젝트 밖을 가리킨다: {name}")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8", newline="\n")
-        if kind == "android":   # a first run can download quietly for long: only the deadline cuts it
-            code, out, cut = specs.gate(preview["command"], project, runtime.stopping, env=env,
-                                        timeout=PREVIEW_SECONDS, idle=PREVIEW_SECONDS)
+        if kind == "android":
+            command = _android_command(preview["command"], root)
+            code, out, cut = specs.gate(command, project, runtime.stopping, env=env,
+                                        timeout=PREVIEW_SECONDS, idle=PREVIEW_SECONDS, extend_on_activity=True)
         else:
             code, out, cut = on_desktop(spec, oneshot_build.run_as(preview["command"], o, project), project)
         if cut or code:
@@ -535,18 +556,20 @@ class R2(BaseModel):
     rest: bool = False
 
 
-def extra(spec: dict) -> dict:
+def extra(spec: dict, *, summary: bool = False) -> dict:
     o, out = spec["oneshot"], {}
     if o.get("features"):
         out["board"] = {"features": o["features"], "first_screen": o.get("first_screen"),
                         "frequency": o.get("frequency") or {f["id"]: f["class"] for f in o["features"]},
-                        **({"interactive": True} if shape(o) == "webapp" and WEBAPP_BOARD else {}),
+                        **({"interactive": True} if WEBAPP_BOARD else {}),
                         **({"kinds": [{"id": k, "name": sheet.KIND_NAMES[k]} for k in kinds_of(o)]}
                            if shape(o) == "kinds" else {})}
     if o.get("front") and not o["front"].get("ui_improve"):
         n = o["front"]["shots"]
         shot = lambda sid, v: f"/api/oneshot/spec/{spec['repo']}/shot/{n}/{sid}-{v}.png"   # noqa: E731
         out["front_sheet"] = screens.sheet(spec, shot)
+        if summary:
+            return out
         out["front_items"] = screens.decidable(o["front"])
         # The brief's pictures sit with each screen's confirmation line.
         out["front_brief"] = {**brief.shown(spec, "r2"),
@@ -556,12 +579,12 @@ def extra(spec: dict) -> dict:
 
 
 oneshot_spec.VIEWS.append(extra)
+oneshot_spec.SCREEN_FIELDS = lambda spec: extra(spec, summary=True)
 
 
 @router.post("/api/oneshot/spec/{repo}/board")
 def submit_board(repo: str, body: Board) -> dict:
-    """The owner's classes and first-screen line; web apps enter the `[화면 개선]` pipeline from scratch, while
-    native kinds run their own preview design turn."""
+    """Start a greenfield design from the board, falling back to the legacy preview if unregistered."""
 
     launch_cb = None
     with oneshot._lock:
@@ -573,7 +596,7 @@ def submit_board(repo: str, body: Board) -> dict:
                                              kinds_of(o) if shape(o) == "kinds" else ())
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        if shape(o) == "webapp" and WEBAPP_BOARD is not None:
+        if WEBAPP_BOARD is not None:
             launch_cb = WEBAPP_BOARD(repo, spec, frequency, first, direct=body.direct)
         else:
             oneshot_spec.start(repo, "frontend", stage="frontend", frequency=frequency, first_screen=first,

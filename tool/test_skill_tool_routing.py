@@ -487,3 +487,29 @@ def test_fit_thresholds_wilson_reports_actual_sample_count():
     w = fit["best"]["wilson_95"]
     assert w["n"] == 20 and w["value"] == 1.0
     assert w["low"] > 0.80, f"expected 20-sample Wilson lower bound > 0.80, got {w}"
+
+
+def test_long_prompt_is_bounded_before_normalization_and_jev_state():
+    huge = ("대시보드 레이아웃 " * 200) + ("x" * 30_000) + " tail-marker"
+    seen_norm, seen_state = [], []
+
+    def fake_normalize(state, seconds, *, cancel=None, mask=True):
+        if isinstance(state.get("prompt"), str):
+            seen_norm.append(state["prompt"])
+        return {**state, "prompt": "dashboard layout tail-marker"}, "tr:1"
+
+    def fake_transport(cfg):
+        def evaluate(state, questions, trace, budget, stage):
+            seen_state.append(state["prompt"])
+            trace.append({"model": cfg.model, "sent": True, "usage": {"input_tokens": 100, "output_tokens": 10}})
+            return {k: 0.9 for k in questions}
+        return evaluate
+
+    rec = skill_tool_router.route_skills(
+        huge, None, cfg=_cfg("active"), search_fn=lambda q, r: [],
+        normalize=fake_normalize, transport=fake_transport,
+    )
+    assert rec["status"] == "routed"
+    assert seen_norm and all(len(p) <= skill_tool_router.MAX_PROMPT_CHARS for p in seen_norm)
+    assert seen_state and all(len(p) <= skill_tool_router.MAX_PROMPT_CHARS for p in seen_state)
+    assert "tail-marker" in seen_norm[0]

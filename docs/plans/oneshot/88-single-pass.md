@@ -1,0 +1,7 @@
+# Step 88 — Keep latency-sensitive decisions single-pass
+
+In a live repair, a change pushed a qualifying decision back by one scheduling interval. The provider round trip did not grow. Extra branching, serialized checks or another attempt at the same input would add delay without addressing the missed scheduling opportunity. The harness should ask the worker to locate that delay using the retained trace without requiring owner intervention.
+
+Use the existing shared method-choice guidance. Exclude from design and repair candidates repeated inference on the same observation to improve accuracy, including voting, best-of selection, hedged duplicates and repeated validation. Prefer one shared evaluation for independent questions. In latency-sensitive work reuse state and remove redundant sequential work. Use existing timings to distinguish scheduling or queue wait from execution and delivery before proposing more steps. Feedback from genuinely new input, mandatory safety and freshness checks, and required measurement remain binding. Do not mask a missed deadline, change thresholds, shift the event clock or retry to get a favorable sample.
+
+Keep this general and concise. No new controllers, policy files, flags, application logic, metric collection, model calls or additional verification. Reuse the existing instruction and one focused test for its delivery on a short retry and design. Preserve current selection rules, evidence, privacy and approvals. No oververification or reward hacking.

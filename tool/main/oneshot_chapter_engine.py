@@ -17,6 +17,7 @@ from pathlib import Path, PureWindowsPath
 from fastapi import HTTPException
 
 from common import masked, swap
+from . import oneshot_state
 from .oneshot_slice import current_defects
 from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
 
@@ -243,7 +244,10 @@ def safe_file(base, path):
 def document(base, path):
     try:
         if (file := safe_file(base, path)) and file.stat().st_size <= 2**20:
-            value = strict(file.read_text(encoding="utf-8"))
+            if path in (oneshot_state.STATE, "data/" + oneshot_state.STATE):
+                value = strict(oneshot_state.snapshot_text(file, limit=2**20))
+            else:
+                value = strict(file.read_text(encoding="utf-8"))
             if isinstance(value, dict):
                 return value
     except (OSError, ValueError, RecursionError):
@@ -773,5 +777,7 @@ def attributed(spec, record, chapters, root):
 
 def outstanding(o):
     active = set(current_defects(o))
-    return [w for w in o.get("told") or [] if w.get("defect") and w.get("text") in active
-            and (not o.get("active_slice") or w.get("slice") == o["active_slice"]) and (not w.get("diagnosis") or w["diagnosis"].get("ambiguous"))]
+    return [w for w in o.get("told") or [] if isinstance(w, dict) and w.get("defect") and w.get("text") in active
+            and not w.get("triage_promoted")
+            and (not o.get("active_slice") or w.get("slice") == o["active_slice"])
+            and (not w.get("diagnosis") or w["diagnosis"].get("ambiguous"))]

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Literal
@@ -18,7 +20,9 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from . import oneshot, oneshot_build, oneshot_contract, oneshot_preflight, oneshot_proposal_edit, oneshot_spec, oneshot_tell, work
-from . import oneshot_convergence as convergence
+from . import oneshot_convergence as convergence, oneshot_exclusions as exclusions
+
+from . import oneshot_proposal_arbiter as arbiter, oneshot_slice
 
 router = APIRouter()
 
@@ -66,6 +70,65 @@ def word(spec: dict, value: dict) -> str:
         "하지 않을 것:\n" + "\n".join(f"- {x}" for x in out) if out else "") if part)
 
 
+def repin_blocked(spec, why):
+    if any(hold(spec, spec.get("escalations") or [], blocked=why) for hold in arbiter.OWNER_HANDLERS):
+        return
+    oneshot_spec.store(spec["repo"]).stop("block", why, reason_code="repin_critic_blocked")
+
+
+def watch_fallback(o, requested):
+    if "evaluator" not in (o.get("models") or {}) or "watch" not in oneshot.ROLES:
+        return "", ""
+    try:
+        role = oneshot.ROLES["watch"]()
+        requested(role["model"], role.get("effort", ""))
+        return role["model"], role.get("effort", "")
+    except Exception:
+        return "", ""
+
+
+def review_secret(run, text):
+    return oneshot_build.review_secret(run, text)
+
+
+def forbid(spec, value, verdict):
+    if pattern := verdict.get("forbidden_pattern"):
+        state = oneshot_build.rejected_pin(spec["oneshot"], value, pattern, {})
+        oneshot_spec.saved(spec["repo"], oneshot={"rrsi": state})
+
+
+def apply_auto(spec, path, run, entry, value, verdict, deferred):
+    """Queue the approved subset under the lane lock. Return the worker only to the turn finalizer."""
+    repo, lane = spec["repo"], oneshot_slice.lane()
+    scope = value.get("scope", "design")
+    text = word(spec, value)
+    binding = None
+    if scope == "timing":
+        suffix, binding = timing_binding(spec, value)
+        text += suffix
+    digests = oneshot_build.pin_digests(path, spec["oneshot"])
+    with oneshot._lock:
+        current = oneshot_spec.spec_of(repo)
+        o = current["oneshot"]
+        if run.halt.is_set() or any(o.get(k) != spec["oneshot"].get(k)
+                                    for k in ("stage", "tests_head", "design_head", "active_slice", "co_evolution_budget")):
+            raise ValueError("검토 중 작업이 바뀌어 자동 변경을 적용하지 않았습니다.")
+        budget, context = arbiter.context(current, entry, value, verdict, digests)
+        audit = {**entry, "answer": {"kind": "auto_applied", "proposed": "spec-update", "value": value,
+                                     "arbiter": verdict, "deferred_change_ids": deferred},
+                 "slice": o.get("active_slice") or ""}
+        fields = {"co_evolution_budget": budget, "auto_repin_context": context, "escalation": audit,
+                  "rrsi": oneshot_build.rejected_pin(o, value, (entry.get("escalation") or {}).get("conflict"), digests)}
+        oneshot_tell.take(repo, text, contract=scope != "plan", fixtures_only=scope == "fixtures", binding=binding,
+                          plan_only=scope == "plan", auto_approved=True, auto_meta=fields)
+        run.checked = True
+
+    def start_retell():
+        with oneshot_slice.at(lane):
+            oneshot_tell.start(oneshot_spec.store(repo))
+    return oneshot_build.unless_stopped(run, repo, start_retell)
+
+
 def proposal_text(spec: dict, last: dict, text: str) -> tuple[str, dict]:
     if last.get("source") == "pin-check" and text:
         count = len(last["answer"]["value"]["changes"])
@@ -107,11 +170,7 @@ def maintenance_edit(spec: dict, last: dict, text: str) -> tuple[dict, bool]:
     return change, not change["requires_update"] and oneshot_build.smoke_input_changed(spec, last)
 
 
-def proposal(spec: dict) -> dict | None:
-    """The last escalation's design change the server held for the owner, while the run is stopped on it at a stage
-    that takes a design word (`oneshot_tell.OPEN`) and no word was said since."""
-
-    o = spec["oneshot"]
+def _held_proposal(spec, o):
     last = (spec.get("escalations") or [None])[-1]
     answer = (last or {}).get("answer") or {}
     if not o.get("stopped") or o.get("stage") not in oneshot_tell.OPEN or answer.get("kind") != "person" or answer.get("proposed") != "spec-update" \
@@ -119,7 +178,53 @@ def proposal(spec: dict) -> dict | None:
         return None
     if any(w.get("ts", 0) >= last["ts"] for w in o.get("told") or []):   # the owner answered it with a word
         return None
-    if last.get("source") != "pin-check" and oneshot_preflight.problem(spec, answer["value"], last.get("preflight") or {}):
+    return last
+
+
+def proposal_instruction(spec, value):
+    try:
+        return word(spec, value)
+    except (KeyError, ValueError, TypeError):
+        return value.get("reason", "")
+
+
+def card_view(spec, card):
+    """Project saved choices without reassigning an option ID to a different owner action."""
+    if card.get("scope") != "plan":
+        return card
+    value = card["technical_details"]["raw_proposal"]
+    timing = value.get("timing")
+    if (isinstance(timing, dict) and set(timing) == {"test", "episode"}
+            and all(isinstance(v, str) and v.strip() for v in timing.values())):
+        return card
+    options = [opt for opt in card["options"] if opt["action_scope"] != "timing"]
+    if not any(opt["action_scope"] == "plan" for opt in options):
+        options.append({"id": "original_plan", "action_scope": "plan", "recommended": False,
+                        "instruction": proposal_instruction(spec, value),
+                        "label": "제안대로 실측 준비부터 하기",
+                        "summary": "결과를 직접 확인할 수 있도록 실측 방법을 먼저 마련합니다.",
+                        "tradeoff": "기존 검사 기준과 승인 시점은 그대로 유지합니다."})
+    return {**card, "options": options}
+
+
+def proposal(spec: dict) -> dict | None:
+    """The last escalation's design change the server held for the owner, while the run is stopped on it at a stage
+    that takes a design word (`oneshot_tell.OPEN`) and no word was said since."""
+
+    o = spec["oneshot"]
+    if card := o.get("proposal_card"):
+        return {"card": card_view(spec, card), "ts": card["escalation_ts"], "scope": card["scope"],
+                "blocks_resume": True, "text": "", "condition": ""}
+    if not (last := _held_proposal(spec, o)):
+        return None
+    answer = last["answer"]
+    if last.get("source") == "pin-check":
+        from . import oneshot_pins
+        unlocked = oneshot_pins.review_cited_unit_tests(o)
+        changes = answer["value"].get("changes") or []
+        if changes and all(isinstance(c, dict) and c.get("id") in unlocked for c in changes):
+            return None
+    elif oneshot_preflight.problem(spec, answer["value"], last.get("preflight") or {}):
         return None
     if (check := last.get("preflight")) and (check.get("slice") != o.get("active_slice") or
                                              check["pin"] != o.get("tests_head")):
@@ -175,7 +280,7 @@ def server_transition(spec: dict) -> bool:
     from . import oneshot_reference_result
 
     try:
-        return bool(approved_measurement_restart(spec) or oneshot_reference_result.maintenance(spec)
+        return bool(approved_measurement_restart(spec) or approved_plan_commit(spec) or oneshot_reference_result.maintenance(spec)
                     or approved_fixture_transition(spec))
     except HTTPException:
         # A stale checkpoint must still go through the guarded restart path.
@@ -284,7 +389,7 @@ def queue_review(spec: dict, key: str, *, automatic: bool = False) -> None:
         oneshot_tell.start(oneshot_spec.store(repo))
 
 
-def reconsider(repo: str, store, stop: str, detail: str, reason: str) -> None:
+def reconsider(repo: str, store, stop: str, detail: str, reason: str, *, automatic: bool = False) -> bool:
     """A researched failure can recur on a different design. Never auto-review the same pair twice."""
     with oneshot._lock:
         spec = oneshot_spec.spec_of(repo)
@@ -297,8 +402,9 @@ def reconsider(repo: str, store, stop: str, detail: str, reason: str) -> None:
             store.stop("design_input", detail + "\n" + convergence.INPUT, review_key=key)
         else:
             store.stop(stop, detail, review_key=key)
-            if reviewed:
+            if automatic or reviewed:
                 queue_review(oneshot_spec.spec_of(repo), key, automatic=True)
+        return True
 
 
 def maintenance_handoff(spec: dict, confirm_ready: bool = False) -> str:
@@ -335,9 +441,18 @@ def approved_measurement_restart(spec: dict) -> bool:
     changes = value.get("changes") or []
     if value.get("scope") != "maintenance" or len(changes) != 1 or changes[0].get("id") != "measurement_checkpoint_restart":
         return False
+    _check_failed_measurement(spec, entry, value)
+    return True
+
+
+def _check_failed_measurement(spec, entry, value):
+    o = spec["oneshot"]
+    stop = o.get("stopped") or {}
     last = (o.get("measures") or [{}])[-1]
     approval = (o.get("told") or [{}])[-1]
     key = entry.get("conflict_key") or []
+    if not exclusions.current(o, last):
+        raise HTTPException(409, "프로젝트 제외 결정 뒤에 측정한 결과가 필요합니다.")
     if (stop.get("detail") != word(spec, value) or approval.get("text") != stop["detail"]
             or key[2:5] != [o.get("built_head"), o.get("tests_head"), o.get("design_head")]
             or o.get("fix") != "measure" or last.get("mode") != "auto" or last.get("status") != "failed"
@@ -345,7 +460,55 @@ def approved_measurement_restart(spec: dict) -> bool:
             or not last.get("episode") or last["episode"] != o.get("episode_from")
             or not 0 < last.get("ts", 0) <= entry.get("ts", 0) <= approval.get("ts", 0)):
         raise HTTPException(409, "승인한 실측 재시작 요청과 현재 빌드, 고정 검사 또는 실패 기록이 다릅니다.")
-    return True
+
+
+def _same_plan_target(spec, entry, prior):
+    key, before = entry.get("conflict_key") or [], prior.get("conflict_key") or []
+    return (len(key) >= 5 and len(before) >= 5 and bool(key[0])
+            and before[0] == key[0] == _maintenance_target(spec) and before[3:5] == key[3:5])
+
+
+def _approved_producer_path(spec, entries):
+    o = spec["oneshot"]
+    entry = entries[-1]
+    prior = entries[-2] if len(entries) > 1 else {}
+    plan = (prior.get("answer") or {}).get("value") or {}
+    paths = plan.get("changes") or []
+    told = o.get("told") or []
+    accepted = told[-2] if len(told) > 1 else {}
+    if (not exclusions.current(o, accepted)
+            or plan.get("scope") != "plan" or len(paths) != 1
+            or not _same_plan_target(spec, entry, prior)
+            or not o.get("active_slice") or accepted.get("slice") != o["active_slice"]
+            or accepted.get("stage") != "measure" or accepted.get("text") != word(spec, plan)
+            or not 0 < prior.get("ts", 0) <= accepted.get("ts", 0) <= o["measures"][-1]["ts"]):
+        raise HTTPException(409, "승인한 계획의 단일 파일과 실측 실패, 통합할 커밋을 확인하세요.")
+    return paths[0]["id"]
+
+
+def approved_plan_commit(spec: dict) -> dict | None:
+    """Bind one approved producer change to this fix's failed measurement and the earlier plan approval."""
+    o = spec["oneshot"]
+    entries = spec.get("escalations") or []
+    if not entries or (o.get("stopped") or {}).get("reason") != "maintenance":
+        return None
+    entry = entries[-1]
+    value = (entry.get("answer") or {}).get("value") or {}
+    changes = value.get("changes") or []
+    if value.get("scope") != "maintenance" or not any(
+            c.get("id") == "wiki-agent-server/plan-to-slice-integration" for c in changes):
+        return None
+    _check_failed_measurement(spec, entry, value)
+    heads = set(re.findall(r"(?<![A-Za-z0-9])[0-9a-f]{40}(?![A-Za-z0-9])", changes[0].get("after", "")))
+    if (value.get("kind") != "server" or len(changes) != 1 or len(heads) != 1
+            or o.get("stage") != "measure" or not o.get("resume_slice") or o.get("defects_pending")
+            or o.get("tell_pending") or o.get("owner_note") or o.get("plan_commit")):
+        raise HTTPException(409, "승인한 계획의 단일 파일과 실측 실패, 통합할 커밋을 확인하세요.")
+    return {"head": heads.pop(), "parent": o["built_head"], "path": _approved_producer_path(spec, entries)}
+
+
+def _accepted_instructions(o):
+    return {w.get("text") for w in o.get("told") or [] if exclusions.current(o, w)}
 
 
 def approved_fixture_transition(spec: dict, *, replay=False) -> str:
@@ -360,7 +523,7 @@ def approved_fixture_transition(spec: dict, *, replay=False) -> str:
     if not target or value.get("scope") != "maintenance" or not any(
             c.get("id") == target + ".stage-transition" for c in value.get("changes", [])):
         return ""
-    accepted = {w.get("text") for w in o.get("told") or []}
+    accepted = _accepted_instructions(o)
     maintenance = word(spec, value)
     if maintenance not in accepted or (not replay and maintenance != o["stopped"].get("detail")):
         return ""
@@ -385,10 +548,26 @@ def approved_fixture_transition(spec: dict, *, replay=False) -> str:
     return ""
 
 
+class InheritedPin(BaseModel, extra="forbid"):
+    candidate: str
+    path: str
+    before: str
+    after: str
+    design_head: str
+    tests_head: str | None = None
+    retire_sha256: str | None = None
+
+    @property
+    def stage(self):
+        return "build" if self.retire_sha256 is not None else "tests"
+
+
 class Shown(BaseModel):
     ts: float   # the proposal the owner's screen shows
     text: str | None = None
     mode: Literal["maintenance", "build"] = "maintenance"
+    inherited_pin: InheritedPin | None = None
+    handoff_id: float | None = None
 
 
 class EditRequest(BaseModel):
@@ -404,27 +583,47 @@ class Timing(BaseModel):
 
 @router.post("/api/oneshot/spec/{repo}/timing")
 @oneshot_spec.on_displayed_lane
-def timing(repo: str, body: Timing) -> dict:
-    """Preview the pinned identity for an existing run. Applying requires echoing this revision's preview."""
+def timing(repo: str, body: Timing | list[Timing]) -> dict:
+    """Preview or confirm the entire set on one lane before queuing a single contract rewrite."""
+    batch = isinstance(body, list)
+    items = body if batch else [body]
+    if not items or len({item.test for item in items}) != len(items):
+        raise HTTPException(400, "검사를 중복 없이 하나 이상 선택해 주세요.")
+    apply = items[0].confirmed is not None
+    if any((item.confirmed is not None) != apply for item in items):
+        raise HTTPException(400, "모든 검사를 함께 미리 보거나 함께 확인해 주세요.")
     with oneshot._lock:
         spec = oneshot_spec.spec_of(repo)
         o = spec["oneshot"]
-        try:
-            test, bound = oneshot_contract.proposed_binding(spec, {"test": body.test, "episode": body.episode})
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from None
-        case = next(t for t in o["design"]["tests"] if t["id"] == test)
-        binding = {"test": test, **bound}
-        preview = {**binding, "name": case["test_name"], "design_head": o.get("design_head"),
-                   "tests_head": o.get("tests_head")}
-        if body.confirmed is None:
-            return {"binding": preview}
-        if preview != body.confirmed:
-            raise HTTPException(409, "확인한 검사 또는 설계가 달라졌습니다. 다시 읽어 주세요")
-        if case.get("after_measure") == bound:
-            return {"binding": preview, "applied": True}
-        text = f"{test} · {bound['classname']}::{case['test_name']} · {bound['file']} 검사를 {bound['episode']} 실측 후에 실행합니다."
-        return oneshot_tell.take(repo, text, contract=True, binding=binding)
+        previews, changed, lines = [], [], []
+        for item in items:
+            try:
+                test, bound = oneshot_contract.proposed_binding(spec, {"test": item.test, "episode": item.episode})
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from None
+            case = next(t for t in o["design"]["tests"] if t["id"] == test)
+            binding = {"test": test, **bound}
+            preview = {**binding, "name": case["test_name"], "design_head": o.get("design_head"),
+                       "tests_head": o.get("tests_head")}
+            previews.append(preview)
+            if apply and preview != item.confirmed:
+                raise HTTPException(409, "확인한 검사 또는 설계가 달라졌습니다. 다시 읽어 주세요")
+            if apply and case.get("after_measure") != bound:
+                changed.append(binding)
+                lines.append(f"{test} · {bound['classname']}::{case['test_name']} · {bound['file']} 검사를 {bound['episode']} 실측 후에 실행합니다.")
+        if not changed:
+            result = {"bindings": previews} if batch else {"binding": previews[0]}
+            return {**result, "applied": True} if apply else result
+        if batch:
+            lines.append("기존 검사 기준을 유지하고 같은 빌드에서 해당 회차의 실제 실측 결과로 검사합니다. 근거가 없으면 실패로 처리합니다.")
+        return oneshot_tell.take(repo, "\n".join(lines), contract=True, binding=changed if batch else changed[0])
+
+
+def _shown(spec, ts):
+    shown = proposal(spec)
+    if shown is None or shown.get("card") or shown["ts"] != ts:
+        raise HTTPException(409, "화면의 제안이 지금 것이 아니다 — 새로 읽어라")
+    return shown
 
 
 @router.post("/api/oneshot/spec/{repo}/proposal/shorten")
@@ -434,14 +633,66 @@ def shorten(repo: str, body: EditRequest) -> dict:
     return {"proposal": proposal(oneshot_spec.spec_of(repo))}
 
 
+def approval_fields(o):
+    fields = {"told": o["told"]}
+    grant = o["told"][-1].get("inherited_pin") or {}
+    if grant.get("retire_sha256"):
+        fields["contract"] = [*o["contract"], grant["path"]]
+    return fields
+
+
+def _with_inherited_pin(spec, body):
+    o = spec["oneshot"]
+    s = oneshot_slice.current(spec)
+    pin = body.inherited_pin
+    if (o.get("stage") != pin.stage or o.get("working") or o.get("inflight") or not s or not s.get("worktree")
+            or (pin.stage == "build" and (not pin.tests_head or pin.tests_head != o.get("tests_head")))
+            or oneshot_spec.raw(spec["repo"])["oneshot"].get("active_slice") != s["id"]):
+        raise HTTPException(409, "현재 멈춘 조각의 단계와 테스트 커밋을 확인하세요.")
+    grant = {**pin.model_dump(exclude_none=True), "proposal_ts": body.ts, "target": o["stopped"]["target"],
+             "run": o.get("run"), "slice": s["id"], "base": s.get("slice_base"), "tests_head": o.get("tests_head")}
+    told = [*o["told"][:-1], {**o["told"][-1], "inherited_pin": grant}]
+    candidate = {**spec, "oneshot": {**o, "told": told}}
+    try:
+        oneshot_build.approved_inherited_pin(Path(candidate["worktree"]), candidate, applying=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, str(exc)) from None
+    return candidate
+
+
+def _resume_inherited_pin(repo, body):
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        stop = o.get("stopped") or {}
+        action = (o.get("told") or [{}])[-1]
+        entry = (spec.get("escalations") or [{}])[-1]
+        answer = entry.get("answer") or {}
+        value = answer.get("value") or {}
+        if (body.mode != "build" or not body.inherited_pin or body.text is not None
+                or stop.get("reason") != "maintenance" or stop.get("kind") != "server" or stop.get("state") != body.inherited_pin.stage
+                or stop.get("handoff_id") != body.handoff_id or action.get("ts") != body.handoff_id
+                or action.get("stage") != body.inherited_pin.stage or not action.get("text") or action["text"] != stop.get("detail")
+                or "inherited_pin" in action or entry.get("ts") != body.ts or body.ts > body.handoff_id
+                or not stop.get("target") or stop["target"] != (entry.get("escalation") or {}).get("target")
+                or answer.get("kind") != "person" or answer.get("proposed") != "spec-update"
+                or not isinstance(value, dict) or value.get("scope") != "maintenance" or value.get("kind") != "server"
+                or not maintenance_state(spec).get("can_resume")):
+            raise HTTPException(409, "재개할 서버 유지보수 요청과 승인한 제안을 다시 확인하세요.")
+        candidate = _with_inherited_pin(spec, body)
+    return oneshot_spec.resume_run(repo, oneshot_spec.Resume(handoff_id=body.handoff_id), candidate, expected=spec)
+
+
 @router.post("/api/oneshot/spec/{repo}/proposal/apply")
 @oneshot_spec.on_displayed_lane
 def apply(repo: str, body: Shown) -> dict:
+    if body.handoff_id is not None:
+        return _resume_inherited_pin(repo, body)
     with oneshot._lock:   # the proposal checked is the proposal sent
         spec = oneshot_spec.spec_of(repo)
-        shown = proposal(spec)
-        if shown is None or shown["ts"] != body.ts:
-            raise HTTPException(409, "화면의 제안이 지금 것이 아니다 — 새로 읽어라")
+        shown = _shown(spec, body.ts)
+        if body.inherited_pin and (shown.get("scope") != "maintenance" or shown.get("kind") != "server"):
+            raise HTTPException(409, "멈춘 단계의 서버 유지보수 제안만 승인할 수 있습니다.")
         if shown.get("scope") == "timing" and body.text is None:
             raise HTTPException(409, "고정된 검사와 에피소드를 확인하고 표시된 제안을 승인하세요")
         text = (shown["text"] if body.text is None else body.text).strip()
@@ -462,8 +713,10 @@ def apply(repo: str, body: Shown) -> dict:
         scope = shown.get("scope")
         if scope == "maintenance":
             candidate = maintenance_request(spec, text)
+            if body.inherited_pin:
+                candidate = _with_inherited_pin(candidate, body)
             if body.mode == "maintenance":
-                approval = {k: candidate["oneshot"][k] for k in ("stopped", "told")}
+                approval = {"stopped": candidate["oneshot"]["stopped"], **approval_fields(candidate["oneshot"])}
                 return oneshot_spec.view(oneshot_spec.saved(repo, oneshot=approval))
         else:
             if text != shown["text"]:

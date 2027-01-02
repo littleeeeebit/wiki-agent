@@ -298,12 +298,22 @@ async def stop(request: Request):
     return companion.status()
 
 
+def request_headers(ws: WebSocket, project: bytes, path: str, message: dict) -> list:
+    headers = [(k, v) for k, v in ws.scope["headers"] if k.lower() in (b"host", b"origin", b"cookie")]
+    headers += [(b"content-type", b"application/json"), (b"x-project", project)]
+    tag = message.get("etag")
+    if message.get("method", "GET") == "GET" and re.fullmatch(r"/api/oneshot/spec/[^/]+", path) \
+            and isinstance(tag, str) and re.fullmatch(r'"[0-9a-f]{24}"', tag):
+        headers.append((b"if-none-match", tag.encode("ascii")))
+    return headers
+
+
 @router.websocket("/request")
 async def request_stream(ws: WebSocket):
     """Carry the existing HTTP routes over WebSocket, including their guards.
 
     Quick tunnels buffer SSE; binary WebSocket frames preserve the same stream.
-    Only project and body cross from the client. Host, Origin and cookies come
+    Only project, body and a spec ETag cross from the client. Host, Origin and cookies come
     from the authenticated handshake, never from a client-supplied header map.
     """
     if local(ws) or not companion.allowed(ws) or ws.headers.get("origin") != companion.origin \
@@ -329,8 +339,7 @@ async def request_stream(ws: WebSocket):
         if len(project) > 4096:
             await ws.close(code=1009)
             return
-        headers = [(k, v) for k, v in ws.scope["headers"] if k.lower() in (b"host", b"origin", b"cookie")]
-        headers += [(b"content-type", b"application/json"), (b"x-project", project)]
+        headers = request_headers(ws, project, target.path, message)
         scope = {**ws.scope, "type": "http", "method": method, "scheme": "https", "http_version": "1.1",
                  "path": unquote(target.path), "raw_path": target.path.encode(),
                  "query_string": target.query.encode(), "headers": headers, "extensions": {}}

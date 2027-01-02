@@ -201,7 +201,9 @@ def generate(spec, head, plan, model, effort):
     allowed = touched | {r["id"] for r in old if touched.intersection(r["depends_on"])}
     ask = dict(changed=files, existing=[r["id"] for r in old], affected=[r for r in old if r["id"] in allowed])
     # Use the same committed sources for the initial answer and its single correction.
-    with tempfile.TemporaryDirectory() as temp:
+    # Unpack beside the app-owned snapshot rather than system TEMP, whose parents can be unreadable on Windows.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as temp:
         oneshot_front.unpacked(root, Path(temp), head, include=lambda p: not architecture.read_tools.private(p))
         try:
             rows = proposed(Path(temp), model, effort, ask, old, allowed, plan)

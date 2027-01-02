@@ -6,7 +6,6 @@ import json
 import os
 import sys
 import threading
-import time
 from unittest.mock import patch
 
 import pytest
@@ -41,17 +40,18 @@ def test_desktop_and_backend_reserve_the_same_health_port():
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows GPU queue")
 def test_failed_profile_publication_still_reserves_compute_and_invalidates_overlap(isolated_queue):
-    gpu_profile.save({"repo": "proj", "phase": "serve", "fingerprint": "fp", "compute": "none",
-                      "ram_peak_gb": 1.0, "vram_peak_gb": 0.0, "measured": {}, "at": 0, "mismatch": None})
-    with gpu_queue.held("serve_check", request=gpu_queue.Request(compute="none")) as holder:
-        watch = gpu_profile.Watch("proj", "serve", "fp", holder=holder)
+    fp = gpu_profile.fingerprint(command="serve", head="a")
+    gpu_profile.save({"repo": "proj", "phase": "serve", "fingerprint": fp, "compute": "none",
+                      "ram_peak_gb": 1.0, "vram_peak_gb": 0.0, "measured": {"samples": 1, "vram_gb": 0}})
+    with gpu_queue.held("serve_check", request=gpu_profile.request({}, "proj", "serve", fp)) as holder:
+        watch = gpu_profile.Watch("proj", "serve", fp, holder=holder)
         watch.seen = ["nvcuda.dll"]
         with patch.object(gpu_profile, "swap", side_effect=PermissionError()), patch.object(watch, "_sample", watch._judge):
             watch.start()
             with pytest.raises(gpu_queue.QueueError):
                 watch.stop()
         assert gpu_queue.active_gpu_grant()
-        assert gpu_profile.request({}, "proj", "serve", "fp").compute == "unknown"
+        assert gpu_profile.request({}, "proj", "serve", fp).compute == "unknown"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows file sharing")
@@ -84,14 +84,22 @@ def test_gate_request_distinguishes_verified_and_unprofiled_external_vram(isolat
     repo = tmp_path / "proj"
     repo.mkdir()
     found = json.loads(load_file.read_text(encoding="utf-8"))
-    req, floor = gate_resources.gate_request("proj", "gate.round", "fp-new", path=repo, workers=2, found=found)
+    fp = gpu_profile.fingerprint(command="checks", head="a")
+    req, floor = gate_resources.gate_request("proj", "gate.round", fp, path=repo, workers=2, found=found)
     assert req.compute == "unknown" and floor is False and req.ram_gb == round(64 * 0.15, 2)
     gpu_profile.save({
-        "repo": "proj", "phase": "gate.round", "fingerprint": "fp-ok", "compute": "none",
-        "ram_peak_gb": 1.5, "vram_peak_gb": 0.0, "measured": {}, "at": time.time(), "mismatch": None,
+        "repo": "proj", "phase": "gate.round", "fingerprint": fp, "compute": "none",
+        "ram_peak_gb": 1.5, "vram_peak_gb": 0.0, "measured": {"samples": 1, "vram_gb": 0},
     })
-    req2, floor2 = gate_resources.gate_request("proj", "gate.round", "fp-ok", path=repo, workers=2, found=found)
+    req2, floor2 = gate_resources.gate_request("proj", "gate.round", fp, path=repo, workers=2, found=found)
     assert req2.compute == "none" and floor2 is True and req2.ram_peak_gb == 1.5 and req2.vram_peak_gb == 0.0
+    next_fp = gpu_profile.fingerprint(command="checks", head="b")
+    assert gate_resources.gate_request("proj", "gate.round", next_fp, path=repo, workers=2, found=found) == (req2, True)
+    gpu_profile.mismatch("proj", "gate.round", fp, "OpenCL.dll")
+    for command in ("checks", "changed checks", "run --cuda"):
+        key = gpu_profile.fingerprint(command=command, head="b")
+        req, floor = gate_resources.gate_request("proj", "gate.round", key, path=repo, workers=2, found=found)
+        assert floor and req.compute == "unknown" and not req.cpu_probe
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows GPU queue and owned_job only")
@@ -105,7 +113,7 @@ def test_verified_gate_overlaps_active_gpu_grant_and_uses_owned_job_proof(isolat
     fp = gpu_profile.fingerprint(command=cmd, head="h1", cwd=str(repo), tree=str(repo), env={})
     gpu_profile.save({
         "repo": "proj", "phase": "gate.round", "fingerprint": fp, "compute": "none",
-        "ram_peak_gb": 1.0, "vram_peak_gb": 0.0, "measured": {}, "at": time.time(), "mismatch": None,
+        "ram_peak_gb": 1.0, "vram_peak_gb": 0.0, "measured": {"samples": 1, "vram_gb": 0},
     })
     gpu_req = gpu_queue.Request(compute="exclusive", cpu=1, vram_peak_gb=1.0, keys=gpu_queue.conflicts(roots=[other]))
     with gpu_queue.held("measure 1", floor=False, request=gpu_req, say=lambda _: None):

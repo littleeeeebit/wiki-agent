@@ -86,11 +86,33 @@ fn lifecycle(log: &Path, event: &str) {
     }
 }
 
+/// WHATWG Fetch / Chromium blocked ports (ERR_UNSAFE_PORT in Edge WebView2).
+fn is_browser_unsafe_port(port: u16) -> bool {
+    matches!(
+        port,
+        0..=1023 | 1719 | 1720 | 1723 | 2049 | 3659 | 4045 | 4190
+            | 5060 | 5061 | 6000 | 6566 | 6665..=6669 | 6697 | 10080
+    )
+}
+
+fn free_browser_safe_port() -> std::io::Result<u16> {
+    let mut held = Vec::new();
+    for _ in 0..32 {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        if !is_browser_unsafe_port(port) {
+            return Ok(port);
+        }
+        held.push(listener);
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no browser-safe local port available"))
+}
+
 /// Start `python tool/main` on a free port. Its stdin stays with us: when this
 /// process goes, however it goes, the pipe closes and the server shuts down
 /// with its agent processes.
 fn spawn_sidecar(root: &Path, data: &Path, log: &Path, port: Option<u16>) -> std::io::Result<(Child, u16)> {
-    let port = match port { Some(port) => port, None => TcpListener::bind("127.0.0.1:0")?.local_addr()?.port() };
+    let port = match port { Some(port) => port, None => free_browser_safe_port()? };
     std::fs::create_dir_all(log.parent().unwrap())?;
     let mut cmd = Command::new(python(root));
     cmd.arg(root.join("tool").join("main"))

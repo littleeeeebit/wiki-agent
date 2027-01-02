@@ -17,11 +17,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from main import (oneshot, oneshot_build as build, oneshot_contract, oneshot_fix, oneshot_measure, oneshot_pins,
-                  oneshot_publish, oneshot_rescue, oneshot_review, oneshot_slice, oneshot_spec, oneshot_stuck,
+                  oneshot_publish, oneshot_rescue, oneshot_research, oneshot_review, oneshot_slice, oneshot_spec, oneshot_stuck,
                   oneshot_switch, oneshot_tell, specs, work)
 from oneshot_fixtures import git, o, spec, write
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_build import Turn, measure_plan, report, told
+from test_oneshot_front_build import FEATURES, FREQUENCY, FRONT
 from test_oneshot_slice import Remote, _squash_merge_slice1, save_slice, slice_checkout, sliced  # noqa: F401
 from test_oneshot_switch import AFTER, BEFORE, logins  # noqa: F401
 from test_oneshot_worktree_env import sent_build
@@ -270,6 +271,53 @@ def test_stopped_slice_controls_use_the_displayed_worker(project, logins, monkey
     assert active()["tell_pending"][0]["answers"] == "t1" and not o().get("tell_pending")
 
 
+@oneshot_spec.on_displayed_lane
+def control_lane(repo):
+    return oneshot_slice.lane()
+
+
+def test_stopped_fallback_yields_only_while_the_screen_is_open():
+    stopped = {"id": "S1", "stage": "measure", "status": "stopped"}
+    live = {"id": "F1", "stage": "conflict", "status": "review"}
+    state = {"active_slice": "", "stage": "slices", "slices": [stopped], "fixes": [live]}
+    run = {"oneshot": state}
+    assert oneshot_spec.displayed_slice(run) == "S1"
+    state["screen"] = {"head": "merged"}
+    assert oneshot_spec.displayed_slice(run) == "S1"
+    state["stage"] = "board"
+    assert oneshot_spec.displayed_slice(run) == "F1"
+
+
+@pytest.mark.parametrize("stage, working, status", [
+    ("frontend", "frontend", "stopped"), ("board", None, "stopped"), ("r2", None, "measure"),
+])
+def test_open_screen_ignores_an_old_stopped_fix_in_detail_rail_and_controls(project, stage, working, status):
+    write(oneshot.RUNS, "run.json", json.dumps({"spec": {"repo": REPO}}))
+    run = spec()
+    state = run["oneshot"]
+    for row in state["slices"]:
+        row.update(status="merged", stage="merged", worktree="")
+    fix = {"id": "F3", "status": status, "stage": "measure", "working": None,
+           "stopped": {"reason": "block", "detail": "old fix"}, "worktree": str(project.repo / "old-fix")}
+    state.update(active_slice="", screen={"head": project.base, "branch": oneshot.BRANCH}, fixes=[fix],
+                 stage=stage, working=working, stopped=None, features=FEATURES, frequency=FREQUENCY,
+                 first_screen="오늘 쓴 돈을 적는다", front=FRONT if stage == "r2" else None)
+    specs.save(run)
+    detail = project.client.get(API).json()
+    row, = project.client.get("/api/oneshot-specs").json()["specs"]
+    for view in (detail, row):
+        assert (view["stage"], view["working"], view["stopped"]) == (stage, working, None)
+        assert view["active_slice"] == "" and view["slice_stopped"] is False
+        assert view["waits"] is (working is None)
+        assert view["worktree"] == str(project.tree)
+        assert view["board"]["features"] == FEATURES
+        if stage == "r2":
+            assert FRONT["screens"][0]["purpose"] in view["front_sheet"]
+    assert detail["oneshot"]["active_slice"] == ""
+    assert control_lane(REPO) == oneshot_research._lane(REPO) == ""
+    assert o()["fixes"] == [fix]
+
+
 def test_active_lane_owns_detail_and_rail(project):
     """The same worker, stop or owner decision must reach both reads, even beside a screen."""
     write(oneshot.RUNS, "run.json", json.dumps({"spec": {"repo": REPO}}))
@@ -286,7 +334,7 @@ def test_active_lane_owns_detail_and_rail(project):
         for stage, working, reason in [
             ("tests", "tests", ""), ("build", "build", ""), ("review", "review", ""),
             ("build", None, "maintenance"), ("build", None, "asked"),
-            ("measure", "measure", ""), ("measure", None, ""), ("conflict", None, ""),
+            ("measure", "measure", ""), ("measure", None, ""), ("measure", None, "block"), ("conflict", None, ""),
         ]:
             if sid == "F1" and stage not in ("measure", "conflict"):
                 continue
@@ -305,7 +353,7 @@ def test_active_lane_owns_detail_and_rail(project):
             if reason == "maintenance":
                 assert detail["maintenance"]["can_resume"]
             if stage == "measure":
-                assert detail["measure"]["head"] == head
+                assert (detail["measure"]["head"], control_lane(REPO), oneshot_research._lane(REPO)) == (head, sid, sid)
             if stage == "conflict":
                 assert detail["oneshot"]["reviews"][-1]["head"] == head
                 assert detail["oneshot"]["conflicts"] == [{"key": "sum"}]
@@ -366,7 +414,7 @@ def test_rescue_preview_apply_preserves_history_and_isolates_pins(project):
     core = active()
     for view in (data.json(), ns.client.get(API).json()):
         assert view["working"] == "build" and view["worktree"] == core["worktree"]
-        assert view["oneshot"]["reviews"] == [] and view["oneshot"]["measures"] == []
+        assert view["oneshot"]["reviews"] == [] and not view.get("measure", {}).get("runs")
     save_slice(REPO, "S1", stage="measure", working=None)
     measurement = ns.client.get(API).json()["measure"]
     assert measurement["head"] == core["head"] != legacy["built_head"]
@@ -380,6 +428,7 @@ def test_rescue_preview_apply_preserves_history_and_isolates_pins(project):
 
 
 def check_handoff(ns, core, legacy):
+    assert core["measures"] == []
     assert o()["rescue"]["pr1_closed"] and o()["auto_merge"] == {
         "run": legacy["run"], "rescue": True, "at": o()["rescue"]["at"]}
     comment, close = ns.remote.calls[-2:]
@@ -403,7 +452,8 @@ def release_core(ns, legacy):
     assert (ns.tree / "scratch.txt").read_text(encoding="utf-8") == "keep me"
     assert git(ns.tree, "rev-parse", "oneshot-initial") == legacy["pr1"]["head"]
     assert active()["id"] == "S2" and active()["stage"] == "tests" and active()["base"] == main
-    assert active()["tests_head"] == "" and status["slices"][0]["merge"]["how"] == "human"
+    assert active()["tests_head"] == "" and o()["slices"][0]["merge"]["how"] == "human"
+    assert status["slices"][0]["status"] == "merged" and "merge" not in status["slices"][0]
     with oneshot_slice.at("S2"):
         current = oneshot_spec.spec_of(REPO)
         assert build._tested_anchor(Path(current["worktree"]), current, current["oneshot"]) == (main, "")
@@ -1161,22 +1211,67 @@ def test_restart_after_remote_merge_stops_on_conflict_then_resumes_once(project,
     assert len(ns.sent) == 2 and len(o()["fixes"]) == 1
 
 
-@pytest.mark.parametrize("source", ["edit", "gate"])
-def test_turn_routes_to_previous_owner_before_inline_repair(project, source):
+def test_local_pin_edit_retries_on_parent_with_baseline_and_stall_budget(project):
+    tree, before, main = prepare(project)
+    write(tree, "test_s1.py", "# changed here\n")
+    save_slice(REPO, "S2", turn_head=before, stalled_cycles=2, no_progress_turns=3)
+    with oneshot_slice.at("S2"), patch.object(build, "send") as send, patch.object(build, "judged") as gate:
+        for attempt in (1, 2):
+            build.checked(tree, Turn(), spec(), report())()
+            assert send.call_args.args[:2] == (REPO, "build")
+            prompt = send.call_args.args[2]
+            assert "test_s1.py" in prompt and main in prompt and "고정 계약" in prompt
+            assert active()["attempts"] == attempt and active()["stalled_cycles"] == 2
+            assert active()["no_progress_turns"] == 3 and not o().get("fixes")
+        gate.assert_not_called()
+        assert build.failed_check_fix(oneshot_spec.spec_of(REPO), "build", "FAILED test_s1.py", None) is None
+    assert git(tree, "rev-parse", "HEAD") == before and (tree / "test_s1.py").read_text() == "# changed here\n"
+
+
+def test_failed_gate_routes_to_previous_owner_before_inline_repair(project):
     ns = project
     tree, before, _ = prepare(ns)
     with oneshot_slice.at("S2"):
-        if source == "edit":
-            write(tree, "test_s1.py", "# an upstream file\n")
         failure = {"ok": False, "reason": "regression", "tail": "test_s1.py::test_one failed"}
         with patch.object(build, "start_fix") as start, patch.object(build, "judged", return_value=failure) as gate:
             build.checked(tree, Turn(), spec(), report())()
-            assert gate.call_count == int(source == "gate")
+            gate.assert_called_once()
             start.assert_called_once_with(REPO, "F1")
         assert active()["implicated_by"]["locations"] == ["test_s1.py"]
         assert git(tree, "rev-parse", "HEAD") == before
         build.recover_slices(REPO, o())
         assert ns.sent == [("F1", "build")]
+
+
+def test_explicit_resume_returns_only_an_empty_local_pin_repair_to_parent(project):
+    tree, _, main = prepare(project)
+    write(tree, "test_s1.py", "# changed on the parent\n")
+    before = commit(tree, "Local contract change")
+    target = oneshot_slice.find(spec(), "S1")
+    fields = oneshot_fix.record(spec(), project.repo, main, target, "build", "", ["test_s1.py"], before)
+    save_slice(REPO, "S2", **fields, attempts=2, stalled_cycles=2, no_progress_turns=3)
+    build.start_fix(REPO, "F1")
+    stop = {"reason": "block", "state": "build", "detail": "paused by owner"}
+    save_slice(REPO, "F1", working=None, stopped=stop, pr={"number": 10})
+    assert build.pin_edit_return(spec()) is None
+    save_slice(REPO, "F1", pr=None)
+    path = Path(active()["worktree"])
+    write(path, "local.txt", "keep me")
+    assert build.pin_edit_return(spec()) is None
+    (path / "local.txt").unlink()
+    build.recover_slices(REPO, o())
+    assert active()["stopped"] == stop and project.sent == [("F1", "build")]
+    with patch.object(build, "send") as send:
+        result = project.client.post(API + "/resume", json={})
+        assert result.status_code == 200, result.text
+        send.assert_called_once()
+        prompt = send.call_args.args[2]
+        assert "test_s1.py" in prompt and main in prompt and "고정 계약" in prompt
+    assert active()["id"] == "S2" and not active()["paused"] and active()["working"] == "build"
+    assert active()["attempts"] == 2 and active()["stalled_cycles"] == 2 and active()["no_progress_turns"] == 3
+    fix, = o()["fixes"]
+    assert fix["superseded_by"] == "S2" and fix["stopped"] == stop and not fix["merge"]
+    assert git(tree, "rev-parse", "HEAD") == before and git(path, "rev-parse", "HEAD") == main
 
 
 def test_owner_report_waits_for_inflight_turn_without_steering_it(project):
@@ -1222,10 +1317,11 @@ def test_shared_module_edit_and_passing_prose_do_not_trigger_bogus_fix(project):
         # A build/regression failure in a shared module S2 modified stays in S2 instead of spawning F1 off clean main.
         assert build.failed_check_fix(current, "build", "error in app_s1.py\nFAILED test_s1.py::test_one", None) is None
         assert active()["id"] == "S2" and not o().get("fixes")
-        # Editing an exclusive upstream contract file still routes to S1.
+        # A shared source does not authorize changing an exclusive upstream contract.
         write(tree, "test_s1.py", "# touched exclusive upstream contract\n")
-        assert build.fix_turn(tree, Turn(), current, "build", prose) is not None
-        assert active()["id"] == "F1" and active()["slice"] == "S1"
+        with pytest.raises(build.ProtocolRefusal, match="test_s1.py"):
+            build.fix_turn(tree, Turn(), current, "build", prose)
+        assert active()["id"] == "S2" and not o().get("fixes")
 
 
 def test_fix_scope_and_checkout_ignore_stop_hook_rebuilt_indexes(project):
@@ -1290,6 +1386,37 @@ def test_drop_worktree_forgets_session_under_busy_lock_before_removal(project, m
     monkeypatch.setitem(work._sessions, str(path).lower(), DummyChat(fail=False))
     notes = build._drop_worktree(ns.repo, fix)
     assert not notes and not path.exists() and events == [("close", True)]
+
+
+def test_project_revision_resolves_conflict_without_reviving_older_plan(project, monkeypatch):
+    ns = project
+    tree, before, _ = prepare(ns, conflict=True)
+    raw = spec()
+    oneshot_slice.find(raw, "S2").update(tests=[], contract=[], cases=[])
+    specs.save(raw)
+    write(ns.repo, ".wiki/adapter.toml", '[slots]\ngate_cmd = "pytest"\n')
+    commit(ns.repo, "Current runner")
+    git(ns.repo, "push", "-q", "origin", "main")
+    path = start_owner_fix(ns)
+    write(path, "app_s1.py", "VALUE = 3\n")
+    commit(path, "Owner revision")
+    fixed = checked_candidate(ns, monkeypatch, "F1")
+    number = active()["pr"]["number"]
+    raw = spec()
+    oneshot_slice.find(raw, "F1").update(revision={"slices": ["S1"], "ts": 42})
+    specs.save(raw)
+    save_slice(REPO, "F1", stage="merging", working="merge",
+               runner="pytest", runner_config=[".wiki/adapter.toml"], review_runner="pytest -m offline")
+    ns.remote(["gh", "pr", "merge", str(number), "--squash", "--match-head-commit", fixed], path)
+
+    prompts = []
+    monkeypatch.setattr(build, "send", lambda repo, stage, text: prompts.append(text))
+    build.recover_slices(REPO, o())
+    assert len(prompts) == 1 and "current owner decision" in prompts[0] and "auto-merged files" in prompts[0]
+    assert "keep this slice's `.wiki/measure.json`" not in prompts[0]
+    assert oneshot_fix.merge_head(specs.sh, tree) == fixed and git(tree, "rev-parse", "HEAD") == before
+    assert active()["tests_head"] == fixed and active()["review_runner"] == "pytest -m offline"
+    assert active()["contract"] == [".wiki/adapter.toml"] and not active()["stopped"]
 
 
 def test_fix_merge_conflict_resume_prepares_host_merge_and_completes_without_f2_loop(project, monkeypatch):
@@ -1543,6 +1670,186 @@ def test_stale_slice_base_with_2nd_parent_design_merge_and_committed_deletion_pa
     assert f"cwd={s2_tree}" in bad and "exit=1" in bad and "stderr=" in bad
 
 
+def _inherited_pin_proposal(checkout, monkeypatch):
+    tree, name = checkout.tree, "tests/test_inherited.py"
+    write(tree, name, "def test_original(): assert retired()\n")
+    base = commit(tree, "Original contract")
+    write(tree, "docs/design/backend.md", "Revised requirement\n")
+    design = commit(tree, "Revise the design")
+    write(tree, name, "def test_original(): assert replacement()\n")
+    candidate = commit(tree, "Correct the inherited example")
+    save_slice(REPO, "S1", status="merged", stage="merged", contract=[name], merge={"commit": base})
+    save_slice(REPO, "S2", status="active", stage="tests", worktree=str(tree), branch=oneshot.BRANCH,
+               slice_base=base, base=base, stopped={"reason": "block"}, working=None)
+    proposal = {"ts": 1000, "escalation": {"target": name + "::test_original"},
+                "answer": {"kind": "person", "proposed": "spec-update",
+                           "value": {"scope": "maintenance", "kind": "server", "reason": "Correct pin handling"}}}
+    oneshot_spec.saved(REPO, oneshot={"design_head": design, "active_slice": "S2"}, escalations=[proposal])
+    sent = []
+    monkeypatch.setattr(build, "send", lambda repo, stage, text: sent.append((oneshot_slice.lane(), stage)))
+    approval = {"candidate": candidate, "path": name, "design_head": design,
+                "before": git(tree, "rev-parse", f"{base}:{name}"), "after": git(tree, "rev-parse", f"HEAD:{name}")}
+    return approval, sent
+
+
+def test_ready_maintenance_resume_binds_existing_owner_action(sliced, monkeypatch):  # noqa: F811
+    from fastapi import HTTPException
+    from main import update
+
+    approval, sent = _inherited_pin_proposal(sliced, monkeypatch)
+    oneshot_stuck.apply(REPO, oneshot_stuck.Shown(ts=1000))
+    action = o()["told"][-1]
+    handoff = active()["stopped"]["handoff_id"]
+    monkeypatch.setattr(update, "STARTED", "updated-server")
+    request = dict(ts=1000, mode="build", inherited_pin=approval)
+    with pytest.raises(HTTPException) as stale:
+        oneshot_stuck.apply(REPO, oneshot_stuck.Shown(**request, handoff_id=handoff - 1))
+    assert stale.value.status_code == 409 and not sent and o()["told"] == [action]
+    oneshot_stuck.apply(REPO, oneshot_stuck.Shown(**request, handoff_id=handoff))
+    recorded, = o()["told"]
+    grant = recorded.pop("inherited_pin")
+    assert recorded == action and grant["after"] == approval["after"] and grant["proposal_ts"] == 1000
+    assert sent == [("S2", "tests")]
+
+
+def test_owner_approves_one_inherited_blob_through_tests(sliced, monkeypatch):  # noqa: F811
+    approval, sent = _inherited_pin_proposal(sliced, monkeypatch)
+    tree, name = sliced.tree, approval["path"]
+    oneshot_stuck.apply(REPO, oneshot_stuck.Shown(ts=1000, mode="build", inherited_pin=approval))
+    assert sent == [("S2", "tests")]
+    write(tree, "test_s2.py", "def test_a_month_lists_its_spendings(): assert False\n")
+    commit(tree, "Prepare the new test")
+    write(tree, "notes.txt", "unrelated pending work")
+    final = told(["test_s2.py"], command="pytest --junitxml={report}")
+    found = [("test_s2", "test_a_month_lists_its_spendings", "test_s2.py", "failure")]
+    monkeypatch.setattr(build, "junit", lambda *a, **kw: found)
+    with oneshot_slice.at("S2"):
+        current, run = oneshot_spec.spec_of(REPO), Turn()
+        approved = (tree / name).read_bytes()
+        write(tree, name, "def test_original(): pass\n")
+        with pytest.raises(build.ProtocolRefusal, match=name):
+            build.fix_turn(tree, run, current, "tests", final)
+        (tree / name).write_bytes(approved)
+        assert build.fix_turn(tree, run, current, "tests", final) is None
+        assert build.tested(tree, run, current, final) == ""
+        assert name in active()["contract"] and active()["stage"] == "build"
+        assert git(tree, "status", "--porcelain") == "?? notes.txt"
+
+
+def test_retire_only_one_inherited_model_without_moving_tests(sliced, monkeypatch):  # noqa: F811
+    from fastapi import HTTPException
+    from test_oneshot_proposal_arbiter import manifest
+
+    tree, name = sliced.tree, "setup-manifest.json"
+    retired, kept = (json.loads(manifest(digest))["oneshot"][0] for digest in ("a" * 64, "b" * 64))
+    write(tree, name, json.dumps({"version": 1, "oneshot": [retired, kept]}))
+    base = commit(tree, "Initial dependencies")
+    write(tree, "docs/design/backend.md", "Retire one model\n")
+    design = commit(tree, "Revise the design")
+    write(tree, "test_s2.py", "def test_second(): assert app()\n")
+    tests = commit(tree, "Pin second suite")
+    cases = [["tests", "test_second", "test_s2.py"]]
+    save_slice(REPO, "S1", status="merged", stage="merged", contract=[name], merge={"commit": base})
+    save_slice(REPO, "S2", status="active", stage="build", worktree=str(tree), branch=oneshot.BRANCH,
+               slice_base=base, base=base, stopped={"reason": "block"}, working=None, tests_head=tests,
+               contract=["test_s2.py"], cases=cases, gate="pytest")
+    proposal = {"ts": 1000, "escalation": {"target": name},
+                "answer": {"kind": "person", "proposed": "spec-update",
+                           "value": {"scope": "maintenance", "kind": "server", "reason": "Update dependency pin"}}}
+    oneshot_spec.saved(REPO, oneshot={"design_head": design, "active_slice": "S2"}, escalations=[proposal])
+    sent = []
+    monkeypatch.setattr(build, "send", lambda repo, stage, text: sent.append((oneshot_slice.lane(), stage)))
+
+    def approve(row):
+        write(tree, name, json.dumps({"version": 1, "oneshot": [row]}))
+        pin = {"candidate": commit(tree, "Remove model"), "path": name, "design_head": design, "tests_head": tests,
+               "before": git(tree, "rev-parse", f"{base}:{name}"), "after": git(tree, "rev-parse", f"HEAD:{name}"),
+               "retire_sha256": retired["model"]["sha256"]}
+        oneshot_stuck.apply(REPO, oneshot_stuck.Shown(ts=1000, mode="build", inherited_pin=pin))
+
+    with pytest.raises(HTTPException, match="나머지 의존성"):
+        approve({**kept, "model": {**kept["model"], "bytes": 7}})
+    assert not sent and not o().get("told")
+    approve(kept)
+    assert sent == [("S2", "build")] and active()["tests_head"] == tests and active()["cases"] == cases
+    with oneshot_slice.at("S2"):
+        current = oneshot_spec.spec_of(REPO)
+        assert build.fix_turn(tree, Turn(), current, "build", "") is None
+        assert build.pinned(tree, current["oneshot"]) == ""
+        write(tree, "docs/design/backend.md", "Owner revised the spending list\n")
+        revised = commit(tree, "Record the later design")
+        oneshot_spec.saved(REPO, oneshot={"design_head": revised, "stage": "tests"})
+        write(tree, "test_s2.py", "def test_a_month_lists_its_spendings(): assert False\n")
+        current, run = oneshot_spec.spec_of(REPO), Turn()
+        final = told(["test_s2.py"], command="pytest --junitxml={report}")
+        approved = (tree / name).read_bytes()
+        write(tree, name, manifest("c" * 64))
+        assert name in build.pinned(tree, current["oneshot"])
+        (tree / name).write_bytes(approved)
+        assert build.fix_turn(tree, run, current, "tests", final) is None
+        found = [("test_s2", "test_a_month_lists_its_spendings", "test_s2.py", "failure")]
+        monkeypatch.setattr(build, "junit", lambda *a, **kw: found)
+        assert build.tested(tree, run, current, final) == ""
+        assert active()["tests_head"] != tests and name in active()["contract"]
+        first_update = active()["tests_head"]
+        write(tree, "docs/design/backend.md", "Owner revised the spending list again\n")
+        oneshot_spec.saved(REPO, oneshot={"design_head": commit(tree, "Second revision"), "stage": "tests"})
+        write(tree, "test_s2.py", "def test_a_month_lists_its_spendings(): assert list_month()\n")
+        current, run = oneshot_spec.spec_of(REPO), Turn()
+        assert build.fix_turn(tree, run, current, "tests", final) is None
+        assert build.tested(tree, run, current, final) == ""
+        assert active()["tests_head"] != first_update and name in active()["contract"]
+        # An older server already accepted this test commit without carrying the manifest forward.
+        current = oneshot_spec.saved(REPO, oneshot={"contract": ["test_s2.py"]})
+        assert build.fix_turn(tree, Turn(), current, "build", "") is None
+        state = current["oneshot"]
+        assert not build.pinned(tree, state)
+        oneshot_spec.saved(REPO, oneshot=build.oneshot_pins.retained_contract(state))
+        assert active()["contract"] == ["test_s2.py", name]
+        assert o()["told"][-1]["inherited_pin"]["design_head"] == design
+        assert o()["told"][-1]["inherited_pin"]["tests_head"] == tests
+        write(tree, name, manifest("d" * 64))
+        assert name in build.pinned(tree, state)
+    pins = oneshot_slice._pins([o()["slices"][0], {**active(), "merge": {"commit": "merged", "at": 2}}])
+    assert [p["commit"] for p in pins if name in p["contract"]] == ["merged"]
+
+
+def test_inherited_runtime_adds_only_active_consumers_and_pins_omitted_manifest(sliced, monkeypatch):  # noqa: F811
+    from test_oneshot_proposal_arbiter import manifest
+
+    tree, name = sliced.tree, "setup-manifest.json"
+    value = json.loads(manifest())
+    model = value["oneshot"][0]
+    value["oneshot"].append({"need": "N2", "tests": ["T1", "T5"], "environment": ".venv"})
+    write(tree, name, json.dumps(value))
+    base = commit(tree, "Inherited runtime")
+    save_slice(REPO, "S1", status="merged", stage="merged", contract=[name], merge={"commit": base})
+    save_slice(REPO, "S2", status="active", stage="tests", worktree=str(tree), branch=oneshot.BRANCH,
+               slice_base=base, base=base, working=None)
+    oneshot_spec.saved(REPO, oneshot={"design_head": base, "active_slice": "S2"})
+    write(tree, "test_s2.py", "def test_a_month_lists_its_spendings(): assert False\n")
+    final = told(["test_s2.py"], command="pytest --junitxml={report}")
+    with oneshot_slice.at("S2"):
+        current, run = oneshot_spec.spec_of(REPO), Turn()
+        value["oneshot"][1]["tests"].insert(1, "T2")
+        model["tests"].append("T3")
+        write(tree, name, json.dumps(value))
+        commit(tree, "Unassigned consumer")
+        with pytest.raises(build.ProtocolRefusal, match=name):
+            build.fix_turn(tree, run, current, "tests", final)
+        model["tests"][-1] = "T2"
+        write(tree, name, json.dumps(value))
+        commit(tree, "Register the assigned test")
+        assert build.fix_turn(tree, run, current, "tests", final) is None
+        found = [("test_s2", "test_a_month_lists_its_spendings", "test_s2.py", "failure")]
+        monkeypatch.setattr(build, "junit", lambda *a, **kw: found)
+        assert build.tested(tree, run, current, final) == ""
+        assert name in active()["contract"] and name not in active()["runner_config"]
+        model["model"]["bytes"] += 1
+        write(tree, name, json.dumps(value))
+        assert name in build.pinned(tree, oneshot_spec.spec_of(REPO)["oneshot"])
+
+
 def test_shared_runner_config_edit_during_tests_does_not_trigger_cross_slice_fix(project):
     ns = project
     tree, _, _ = prepare(ns)
@@ -1557,8 +1864,9 @@ def test_shared_runner_config_edit_during_tests_does_not_trigger_cross_slice_fix
         assert build.fix_turn(tree, Turn(), oneshot_spec.spec_of(REPO), "tests", runner) is None
         assert active()["id"] == "S2" and not o().get("fixes")
         write(tree, "test_s1.py", "# touched exclusive S1 contract\n")
-        assert build.fix_turn(tree, Turn(), oneshot_spec.spec_of(REPO), "tests", runner) is not None
-        assert active()["id"] == "F1" and active()["slice"] == "S1"
+        with pytest.raises(build.ProtocolRefusal, match="test_s1.py"):
+            build.fix_turn(tree, Turn(), oneshot_spec.spec_of(REPO), "tests", runner)
+        assert active()["id"] == "S2" and not o().get("fixes")
 
 
 def test_landed_squash_merge_advances_design_head_for_later_slices_and_leak_scan(project):

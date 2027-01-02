@@ -29,6 +29,7 @@ from pathlib import Path
 import requirement_fidelity as fidelity
 from common import errorlog
 
+from . import oneshot_proposal_arbiter as arbiter
 from . import channels, omm_header, oneshot_preflight, query
 
 KINDS = ("fix", "change", "feature", "refactor", "docs")
@@ -130,6 +131,17 @@ def text(path: Path, spec: dict) -> str:
 
     if not spec.get("task"):
         return ""
+    from . import oneshot_slice
+
+    row = oneshot_slice.by_tree(spec, path)
+    conditions = DEFAULT_ESCALATE
+    if (row or spec.get("oneshot") or {}).get("revision"):
+        # A draft that does not implement the new design is the reason for this revision.
+        conditions = ("The current requirements or approved documents contradict each other. Differences "
+                      "between the draft and the requested design are implementation work. In tests, pin "
+                      "the expected behaviour even when the draft fails it. Submit the runner for red "
+                      "assertions. Repair only retired integrations and server-authorized offline failures "
+                      "before build.", *DEFAULT_ESCALATE[1:])
     out = ["## Read this first", "", f"**Task ({spec['task']['kind']}):** {spec['task']['what']}",
            "**Done when:** every `done` item of the spec below holds. Do this one task; anything else is out.",
            "", "**Which documents govern this task, in order.** When two disagree, the earlier one wins.", ""]
@@ -146,7 +158,7 @@ def text(path: Path, spec: dict) -> str:
             "all of it, or all of the lines named above. A document not listed never outranks one that is; "
             "where it disagrees with a listed one, escalate.", "",
             "**Stop and hand back, do not redesign, when:**", "",
-            *[f"- {e}" for e in [*DEFAULT_ESCALATE, *spec.get("escalate", [])]], "",
+            *[f"- {e}" for e in [*conditions, *spec.get("escalate", [])]], "",
             "To hand back, end the answer with an `escalation` block as the rules below describe, and leave "
             "what the conflict touches unchanged.", "", ""]
     return "\n".join(out)
@@ -274,16 +286,81 @@ def written(spec: dict) -> dict:
     return pinned if pinned.get("model") else {}
 
 
-def question(spec: dict, escalation: dict) -> str:
+def _cited_excerpts(worktree: Path, where: list) -> str:
+    """Bounded read-only excerpts of `escalation["where"]` lines so the spec model starts with exact evidence."""
+    from agent import read_tools
+    if not where or not worktree.is_dir():
+        return ""
+    root = worktree.resolve()
+    parts: list[str] = []
+    budget = 6_000
+    seen: set[tuple[str, int, int]] = set()
+    for raw in where[:8]:
+        if not isinstance(raw, str) or budget <= 200:
+            break
+        m = re.match(r"^([^:\r\n]+?)(?::(\d+)(?:-(\d+))?)?$", raw.strip())
+        if not m:
+            continue
+        rel, start_s, end_s = m.group(1).replace("\\", "/").lstrip("./"), m.group(2), m.group(3)
+        if not rel or ".." in Path(rel).parts or read_tools.private(Path(rel)):
+            continue
+        target = (root / rel).resolve()
+        if root not in target.parents or not target.is_file():
+            continue
+        try:
+            lines = target.read_bytes().decode("utf-8", "replace").splitlines()
+        except OSError:
+            continue
+        if not lines:
+            continue
+        start = max(1, (int(start_s) - 3) if start_s else 1)
+        end = min(len(lines), (int(end_s) + 3) if end_s else (int(start_s) + 12 if start_s else 40))
+        if end - start + 1 > 60:
+            end = start + 59
+        key = (rel, start, end)
+        if key in seen:
+            continue
+        seen.add(key)
+        chunk = f"### {rel}:{start}-{end}\n" + "\n".join(f"{i}: {lines[i - 1]}" for i in range(start, end + 1))
+        if len(chunk) > budget:
+            chunk = chunk[:budget] + "\n...(truncated)"
+        parts.append(chunk)
+        budget -= len(chunk)
+    if not parts:
+        return ""
+    return ("\n\nCited excerpts (read only additional files directly needed to settle this specific conflict "
+            "instead of scanning the entire repository):\n\n" + "\n\n".join(parts))
+
+
+def current_escalation(o: dict, entry: dict) -> bool:
+    from . import oneshot_exclusions
+
+    sid = o.get("active_slice")
+    return (entry.get("slice") == sid if sid else not o.get("slices")) and oneshot_exclusions.current(o, entry)
+
+
+def question(spec: dict, escalation: dict, *, hide=None) -> str:
     """The author's turn: the spec as the implementer has it, and what it ran into."""
 
     from . import specs
     instructions = ""
     if (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
-        from . import oneshot_convergence
-        instructions = " This is an unfinished oneshot. Read the approved contract under docs/design."
+        from common import masked
+        from . import oneshot_convergence, oneshot_exclusions as exclusions, oneshot_review, oneshot_slice
+        instructions = " This is an unfinished oneshot. Read only the relevant approved contract section under docs/design."
+        instructions += "\n" + exclusions.prompt(spec["oneshot"])
         instructions += oneshot_convergence.context(spec)
-        if past := spec.get("escalations"):
+        instructions += oneshot_slice.dependency_context(spec)
+        if rulings := oneshot_review.rulings_text(oneshot_slice.reading(spec)):
+            instructions += masked(rulings, hide)
+            instructions += (
+                "Compare the cited assertions with the applicable ruling. A passing preflight describes the "
+                "current candidate and cannot by itself resolve a conflict. During review repair, propose a "
+                "`spec-update` with scope `fixtures` only for a confirmed conflict eligible under the existing "
+                "review fixture rules. Identify the exact editable contract file and assertion. Only the tests "
+                "owner may correct that fixture after authorization. Preserve all other checks and acceptance "
+                "criteria. Do not repeat passed checks or weaken assertions to obtain a pass.\n")
+        if (past := spec.get("escalations")) and current_escalation(spec["oneshot"], past[-1]):
             last = past[-1]
             prior = {"conflict": (last.get("escalation") or {}).get("conflict"),
                      "answer": last.get("answer")}
@@ -291,10 +368,11 @@ def question(spec: dict, escalation: dict) -> str:
     touched = [str(w).split(":", 1)[0] for w in (escalation.get("where") or []) if isinstance(w, str)]
     omm = ("\n\n" + omm_header.summary_header(Path(spec["worktree"]), touched=touched)
            if spec.get("worktree") else "")
+    excerpts = _cited_excerpts(Path(spec["worktree"]), escalation.get("where") or []) if spec.get("worktree") else ""
     return (f"The task spec, revision {spec['rev']}:\n\n{text(Path(spec['worktree']), spec)}{specs.brief(spec)}\n"
             f"The implementer stopped and handed back:\n\n```json\n{json.dumps(escalation, ensure_ascii=False, indent=2)}"
             f"\n```\n\nRead the code and documents it cites in this checkout, then answer with exactly one of "
-            f"{', '.join(f'`{a}`' for a in ANSWERS)} as your instructions describe.{instructions}{omm}")
+            f"{', '.join(f'`{a}`' for a in ANSWERS)} as your instructions describe.{instructions}{excerpts}{omm}")
 
 
 def ask(path: Path, author: dict, system: str, text_: str, run, read_roots=(), *, hold_answer=False) -> str:
@@ -326,8 +404,10 @@ def ask(path: Path, author: dict, system: str, text_: str, run, read_roots=(), *
     # last lines: on a turn with values to hide they show by name only (`clipped`). A command's output comes in
     # chunks (`item_id`), which `Run.put`'s whole-value mask cannot cover: those never go.
     hide = getattr(run.chat, "hide", None)
+    started = time.monotonic()
+    usage = {"prompt_chars": len(text_), "tool_counts": {}}
     try:
-        final, failed = relay(chat.say(text_, run.halt), show, who, hide, hold_answer)
+        final, failed = relay(chat.say(text_, run.halt), show, who, hide, hold_answer, usage)
     except Exception as exc:   # the CLI did not start: shown, and still the person's to settle (`escalated`)
         show("said", f"{who}의 턴이 실패했다 — {clipped(str(exc), hide, type(exc).__name__)}")
         raise
@@ -336,18 +416,26 @@ def ask(path: Path, author: dict, system: str, text_: str, run, read_roots=(), *
             show("said", f"{who}의 턴이 실패했다 — {clipped(failed, hide, 'CLI 오류')}")
     finally:
         over.set()
+        if hasattr(run, "author_calls"):
+            run.author_calls.append((str(author.get("model") or "").startswith("codex:"),
+                                     time.monotonic() - started, usage))
         chat.close()
     if failed:
         raise RuntimeError(failed)
     return final
 
 
-def relay(events, show, who: str, hide, hold_answer: bool) -> tuple[str, str]:
+def relay(events, show, who: str, hide, hold_answer: bool, usage: dict) -> tuple[str, str]:
     """One author turn's events forwarded to the implementer's session, as its `(final answer, failure)`."""
 
     final, failed = "", ""
     for ev in events:
         meta = ev.meta or {}
+        if ev.kind == "tool":
+            from .oneshot_profile import count_tool
+            count_tool(usage["tool_counts"], meta)
+        elif ev.kind == "done":
+            usage.update({k: meta[k] for k in ("tokens", "cost_usd", "cost_partial") if k in meta})
         if ev.kind == "tool" and ev.text.strip() and not meta.get("item_id"):
             show("tool", f"{who} · {clipped(ev.text, hide, str(meta.get('tool') or '도구'))}")
         elif ev.kind == "progress" and ev.text.strip():
@@ -379,6 +467,14 @@ def conflict_key(specs, path: Path, spec: dict, value: dict, update):
     return key
 
 
+def _is_stale_empty_preflight_rejection(entry: dict) -> bool:
+    if entry.get("preflight_rejected"):
+        return True
+    ans = entry.get("answer") or {}
+    return (ans.get("kind") == "guidance" and not entry.get("preflight")
+            and "Server evidence: {}" in str((ans.get("value") or {}).get("text") or ""))
+
+
 def prior_answer(past: list, value: dict, key: list, check: dict, o: dict, update):
     """The earlier answer to this same conflict when it still settles the new one, or None."""
 
@@ -386,12 +482,15 @@ def prior_answer(past: list, value: dict, key: list, check: dict, o: dict, updat
         cleared = max((c["ts"] for c in o.get("maintenance_confirmations") or []
                        if c["target"] == value["target"]), default=0)
         prior = next((e for e in reversed(past) if update.STARTED and e.get("ts", 0) > cleared
+                      and not _is_stale_empty_preflight_rejection(e)
                       and (old := e.get("conflict_key") or [])[:2] == key[:2] and old[3:] == key[3:]
                       and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
     else:
         prior = next((e for e in reversed(past) if e.get("conflict_key") == key
+                      and not _is_stale_empty_preflight_rejection(e)
                       and e.get("answer", {}).get("kind") in ("guidance", "person")), None)
-    if prior and prior.get("answer", {}).get("value") and (not check or prior.get("preflight") == check):
+    if (prior and current_escalation(o, prior) and prior.get("answer", {}).get("value")
+            and (not check or prior.get("preflight") == check)):
         return prior
     return None
 
@@ -438,7 +537,20 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
         return ended(spec, run, "`escalation` 블록은 conflict·where·question 을 담은 JSON 객체 하나여야 한다")
     past = spec.get("escalations") or []
     entry = {"ts": time.time(), "rev": spec["rev"], "escalation": value}
+    o = spec.get("oneshot") or {}
+    if sid := o.get("active_slice"):
+        entry["slice"] = sid
     try:
+        if files := oneshot_build.cleanup_evidence(path, spec, value):
+            # Resolve only an actual, cited violation and only once per checkpoint/file set.
+            cleanup = {"checkpoint": spec["oneshot"]["revision"]["checkpoint"], "files": files}
+            if not any(e.get("cleanup") == cleanup and current_escalation(o, e) for e in past):
+                entry["cleanup"] = cleanup
+                why = ("The server confirmed a retired source in the imported draft. Its removal is already "
+                       "authorized in tests, including these production/auxiliary files. Keep those edits for "
+                       "build. Pin the revised tests now, even if assertions fail. Defer other implementation "
+                       "gaps and the measurement plan to build.")
+                return applied(repo, path, run, spec, past, entry, oneshot_preflight.guidance(why, cleanup))
         check = oneshot_build.probe(path, run, spec)
     except (OSError, ValueError, subprocess.SubprocessError):
         if run.halt.is_set():
@@ -453,7 +565,8 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
         if run.halt.is_set():
             return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped"}}])
         if why := oneshot_preflight.redirect(check, value):
-            if past and past[-1].get("preflight") == check and past[-1].get("escalation") == value:
+            if (past and current_escalation(o, past[-1]) and past[-1].get("preflight") == check
+                    and past[-1].get("escalation") == value):
                 return oneshot_build.checked(path, run, spec, final)
             return applied(repo, path, run, spec, past, entry, oneshot_preflight.guidance(why, check))
     from . import update
@@ -482,7 +595,7 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
         from . import chat_attachments
         roots, note = chat_attachments.shared(spec, path)
         evidence = "\nServer contract preflight:\n" + json.dumps(check) if check else ""
-        answer = ask(path, author, PROMPT + note, lead + question(spec, value) + evidence, run,
+        answer = ask(path, author, PROMPT + note, lead + question(spec, value, hide=hide) + evidence, run,
                      **({"hold_answer": True} if check else {}),
                      **({"read_roots": roots} if roots else {}))
     except Exception as exc:   # an unanswered round trip is the person's to settle, never a silent retry
@@ -502,7 +615,8 @@ def escalated(repo: Path, path: Path, run, spec: dict, final: str):
                       "상위 모델의 답에 이 세션의 비밀 값이 있어 쓰지 않는다")
     if run.halt.is_set():   # a Stop pressed while the author answered: nothing of the answer takes effect
         return stopped(spec, run, [*past, {**entry, "answer": {"kind": "stopped", "text": answer[-2000:]}}])
-    result = applied(repo, path, run, specs.load(spec["repo"], spec["id"]) or spec, past, entry, answer)
+    latest = specs.load(spec["repo"], spec["id"]) or spec
+    result = applied(repo, path, run, oneshot_build.turn_context(latest, repo, path)[1], past, entry, answer)
     if served(specs.load(spec["repo"], spec["id"]) or spec, entry["ts"]):
         took()
     return result
@@ -514,7 +628,7 @@ def served(spec: dict, ts: float) -> bool:
 
     mine = [e for e in spec.get("escalations") or [] if e.get("ts") == ts]
     # Only an answer `applied` put into effect: a proposal held for the person is unchecked, so the handoff waits.
-    return bool(mine) and (mine[-1].get("answer") or {}).get("kind") in ("guidance", "spec-update")
+    return bool(mine) and (mine[-1].get("answer") or {}).get("kind") in ("guidance", "spec-update", "auto_applied")
 
 
 
@@ -548,7 +662,7 @@ def safe(run, reason: str) -> str:
     return masked(reason, getattr(getattr(run, "chat", None), "hide", None))
 
 
-def ended(spec: dict, run, reason: str):
+def ended(spec: dict, run, reason: str, *, stop="block"):
     """The task stops with `reason`. An unfinished oneshot's stage stops with it, where `[재개]` picks it up,
     and its finalizer records no stop of its own over it."""
 
@@ -556,14 +670,16 @@ def ended(spec: dict, run, reason: str):
 
     reason = safe(run, reason)
     if (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
-        oneshot_spec.store(spec["repo"]).stop("block", reason)
+        oneshot_spec.store(spec["repo"]).stop(stop, reason)
         run.checked = True
     return specs.failed(run, spec, reason)
 
 
 def stopped(spec: dict, run, history: list[dict]):
-    from . import specs
+    from . import runtime, specs
     spec = specs.update(spec["repo"], spec["id"], escalations=history) or spec
+    if runtime.stopping.is_set():
+        return ended(spec, run, "서버 재시작으로 설계 검토가 중단됐습니다. 답은 적용하지 않았습니다.", stop="restart")
     return ended(spec, run, "사람이 멈춤 — 상위 모델의 답을 적용하지 않았다")
 
 
@@ -573,11 +689,18 @@ def person(spec: dict, run, history: list[dict], reason: str):
 
     from . import loop, specs
 
+    if any(hold(spec, history) for hold in arbiter.OWNER_HANDLERS):
+        run.checked = True
+        return None
     reason = safe(run, reason)   # before the loop's pause and the stage's stop keep it
     spec = specs.update(spec["repo"], spec["id"], escalations=history) or spec
     if loop.LOOPING.fullmatch(spec["state"]):
         loop.asked(spec["repo"], spec["id"], reason)
-    return ended(spec, run, reason)
+    result = ended(spec, run, reason)
+    if spec.get("oneshot") and (history[-1].get("answer") or {}).get("proposed") == "spec-update":
+        from . import oneshot_proposal_edit
+        oneshot_proposal_edit.schedule(spec["repo"], history[-1]["ts"])
+    return result
 
 
 def guidance(value) -> None:
@@ -612,6 +735,39 @@ def scoped(value, word) -> None:
         word(value)
 
 
+def _proposal(repo, path, run, spec, past, entry, value, stuck, specs):
+    """Keep proposal review separate from the implementation session that raised the conflict."""
+    o = spec["oneshot"]
+    author = entry.get("responder") or (assigned(spec) or ({}, ""))[0]
+    verdict = arbiter.adjudicate(
+        path, run, spec, entry, value, author=author.get("model"),
+        excerpts=lambda: _cited_excerpts(path, (entry.get("escalation") or {}).get("where") or []),
+        excluded=lambda text: stuck.exclusions.hit(stuck.exclusions.restricted(o), text),
+        secret=lambda text: stuck.review_secret(run, text), watch=lambda: stuck.watch_fallback(o, query.requested))
+    if not verdict:
+        return None
+    if verdict["decision"] == "reject_to_build":
+        stuck.forbid(spec, value, verdict)
+        entry = {**entry, "arbiter": verdict}
+        text = oneshot_preflight.guidance(verdict["guidance_text"], entry.get("preflight") or {})
+        return (applied(repo, path, run, spec, past, entry, text),)
+    if verdict["decision"] in arbiter.AUTO:
+        selected, deferred = arbiter.approved(value, verdict)
+        if deferred:
+            specs.note(run, "다음 단계로 미룬 변경 · " + ", ".join(deferred))
+        return (stuck.apply_auto(spec, path, run, entry, selected, verdict, deferred),)
+    answer = {"kind": "person", "proposed": "spec-update", "value": value, "arbiter": verdict}
+    return (person(spec, run, [*past, {**entry, "answer": answer}], "승인한 기준을 유지할 수 있는지 확인해 주세요."),)
+
+
+def _answered(entry, name, value):
+    record = dict(entry)
+    answer = {"kind": name, "value": value}
+    if "arbiter" in record:
+        answer["arbiter"] = record.pop("arbiter")
+    return {**record, "answer": answer}
+
+
 def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: dict, answer: str):
     """The author's answer put into effect, and the implementer's next turn."""
 
@@ -621,14 +777,15 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
         return person(spec, run, [*past, {**entry, "answer": {"kind": "refused", "text": answer[-2000:]}}],
                       f"상위 모델이 {', '.join(ANSWERS)} 중 하나로 답하지 않았다")
     name, value = got[0]["name"], got[0]["value"]
-    if name == "spec-update" and (spec.get("oneshot") or {}).get("stage") not in (None, "done"):
+    oneshot = (spec.get("oneshot") or {}).get("stage") not in (None, "done")
+    if name == "spec-update" and oneshot:
         check = entry.get("preflight") or {}
         if why := oneshot_preflight.problem(spec, value, check):
+            entry["preflight_rejected"] = True
             specs.note(run, "검사 결과와 맞지 않는 변경 제안을 폐기하고 구현 단계에서 원인을 고칩니다.")
             return applied(repo, path, run, spec, past, entry, oneshot_preflight.guidance(why, check))
-    history = [*past, {**entry, "answer": {"kind": name, "value": value}}]
+    history = [*past, _answered(entry, name, value)]
     held = [*past, {**entry, "answer": {"kind": "person", "proposed": name, "value": value}}]   # the person decides it
-    oneshot = bool((spec.get("oneshot") or {}).get("stage") not in (None, "done"))
     from . import loop
     # A review loop's repair takes the answer as any turn does: a revision marks the loop's rounds stale
     # (`specs.revise`). The loop, the one sender of its turns, ends the step and sends the next turn as a new
@@ -646,16 +803,18 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
             # `at`, the escalation's own moment: a reply that repeats the last one's text is still a new one
             # to deliver (the loop tells owed answers apart by equality, `loop.handed`).
             owed = {"kind": name, "rev": spec["rev"], "text": value["text"], "at": entry["ts"]}
-            spec = guided(specs, spec, owed, looping, history) or spec
+            saved = guided(specs, spec, owed, looping, history)
+            # The history write returns the raw run. Keep the escalating worker's projected OneShot lane.
+            if not oneshot:
+                spec = saved or spec
         elif oneshot and (not isinstance(value, dict) or not isinstance(value.get("reason"), str)):
             raise ValueError("원샷 설계 변경은 이유와 변경 항목을 담은 객체여야 한다")
-        elif oneshot:   # a oneshot's contract is its committed design: only the person changes it mid-build
+        elif oneshot:
             from . import oneshot_stuck
             scoped(value, lambda one: oneshot_stuck.word(spec, one))
-            result = person(spec, run, held, f"상위 모델이 원샷 설계를 바꾸자고 답했다 ({name}) — 사람이 정한다")
-            from . import oneshot_proposal_edit
-            oneshot_proposal_edit.schedule(spec["repo"], entry["ts"])
-            return result
+            if handled := _proposal(repo, path, run, spec, past, entry, value, oneshot_stuck, specs):
+                return handled[0]
+            return person(spec, run, held, f"상위 모델이 원샷 설계를 바꾸자고 답했다 ({name}) — 사람이 정한다")
         elif name == "spec-update":
             # A Stop sets the halt, then waits on `run.saving`: one before this check owns the result, one after
             # it answers once the revision, validation included, is saved, and no follow-up starts.
@@ -679,10 +838,14 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
         return lambda: None
     told = turn_for(path, spec, owed)
     if oneshot:   # a Stop pressed while this turn is recorded leaves the stage resumable instead
-        from . import oneshot_answers, oneshot_build
+        from . import oneshot_answers, oneshot_build, oneshot_review
         run.checked = True   # handled: the stage's finalizer records no unchecked turn
         due, more = oneshot_answers.carried(spec["oneshot"], run)   # what the escalating turn was sent, bound now
-        told = oneshot_answers.composed(told + more, due)
         stage = oneshot_build.turn_stage(spec["oneshot"])   # a repair at the measurement answers as a build turn
+        if stage == "build" and owed.get("kind") == "guidance" and spec["oneshot"].get("fix") == "review":
+            repair_prompt = oneshot_review.build_turn(spec)
+            due = getattr(repair_prompt, "refusal", None) or due
+            told = told + "\n\n" + str(repair_prompt)
+        told = oneshot_answers.composed(told + more, due)
         return oneshot_build.unless_stopped(run, spec["repo"], lambda: oneshot_build.send(spec["repo"], stage, told))
     return lambda: None if run.halt.is_set() else specs.again(path, run.chat, told, spec)

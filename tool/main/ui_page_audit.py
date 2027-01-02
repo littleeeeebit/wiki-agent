@@ -161,8 +161,8 @@ MEASURE = r"""phone => {
     const size = parseFloat(s.fontSize)
     if (control) m.controls++
     const labelled = el.matches('input[type=checkbox],input[type=radio]') &&
-      el.closest('label')?.getBoundingClientRect().height >= 40
-    if (phone && control && !labelled && r.height<40) m.undersized_targets++
+      el.closest('label')?.getBoundingClientRect().height >= 44
+    if (phone && control && !labelled && r.height<44) m.undersized_targets++
     if (el.matches('input:is([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden])')) continue
     if ((input || text) && size < (phone ? (input ? 16 : 13) : 11)) m.undersized_text++
     if ((el.matches('select') && s.appearance!=='none') ||
@@ -202,18 +202,20 @@ MEASURE = r"""phone => {
 def incomplete(m, screen, width):
     if screen.get("surface") in ("passive", "standalone"):
         return m["loading_or_empty"] or (not m.get("media") and m["main_text_chars"] < 3)
-    if screen.get("size"):
+    if screen.get("size") and not screen.get("oneshot_kind"):
         return m["text_chars"] < 3
     compact_form = m["main_inputs"] >= 1 and m["main_controls"] >= 2 and m["main_text_chars"] >= 80
     coverage, leaves, area = m["main_bbox_coverage"], m["main_leaves"], m["main_area_ratio"]
-    sparse = width >= 1024 and not compact_form and (
+    vw = screen["size"][0] if screen.get("size") else width
+    sparse = vw >= 1024 and not compact_form and (
         coverage < .08 or (coverage < .15 and (leaves < 12 or area < .08)) or (leaves <= 6 and area < .04))
     short = m["main_text_chars"] < 20 and not m.get("canvas_editor")
     return short or sparse or m["loading_or_empty"] or m["blank_canvas_only"]
 
 
 def audit_page(page, screen, width, *, page_errors=()):
-    m = page.evaluate(MEASURE, width < 768 and not screen.get("size"))
+    vw = screen["size"][0] if screen.get("size") else width
+    m = page.evaluate(MEASURE, vw < 768)
     result = {"floor": [], "craft": [], "metrics": m}
 
     def issue(rule, what, group="floor"):
@@ -237,7 +239,7 @@ def audit_page(page, screen, width, *, page_errors=()):
         issue("low-contrast", f"{m['low_contrast_count']} low contrast samples including {m['example']}")
     if m.get("clipped"):
         issue("text-overflow", m["clipped"])
-    if m.get("stretched_commands") and width >= 1024 and not screen.get("size"):
+    if m.get("stretched_commands") and vw >= 1024 and (not screen.get("size") or screen.get("oneshot_kind") == "desktop"):
         issue("stretched-commands", "짧은 조작 여러 개가 화면을 가로질러 늘어납니다. "
               "내용에 맞게 줄이고 관련 작업 옆에 모아 주세요.", "craft")
     for key, rule, label in (("native_controls", "native-form-control", "브라우저 기본 모양이 남은 입력 요소"),

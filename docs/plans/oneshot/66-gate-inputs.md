@@ -1,0 +1,11 @@
+# Step 66 — Run the producer before a cold review consumer
+
+A full-only test prepares real assets from a supplied local reference. A review test consumes the prepared assets without synthesis. On a clean checkout the fast review currently runs first. The normal full gate also lacks the approved reference and shared isolated data folder. Both real tests must still execute under the original restrictions.
+
+Use an explicit trusted launcher opt-in beside the private slice notes at WIKI_ONESHOT_PLANS/<repo>/<run>/gate.json. The JSON contains only input_env, data_env and producer (a test ID), never a value. Use the existing safe path boundary outside product trees. Scope it to the current run and the actual assigned or inherited producer test. Require a matching declared text input with the already held matching description, and the specified app environment variable bound to exactly {data}. Ignore no missing authorization. Do not promote arbitrary input from the product, expose secrets, or change defaults. The file only grants access to this existing host-held input for these test gates. Keep logs masked.
+
+Provide that reference only to the normal full test gate and a run-private server data directory to the gate and its credential-free review consumer. Keep the reference out of review, worker prompts, normal agent shells and source control. No new model or owner call. On this opt-in path use the existing full gate to enforce the full producer and every review pin, with their real report, before measurement. Avoid a redundant fast gate or a second full gate for the same result. Keep required offline selection checks, inherited regression execution, clean review offline and all pinned assertions. Account for descendant slices that run the pinned tests. Reuse the normal test and gate paths. No smoke or measurement change, cache fabrication, application-specific name, new execution phase or custom runner.
+
+## No oververification or reward hacking
+
+No waiver, fabricated WAV, test bypass, repeated verification, new live probes or broad suites. One focused offline producer and consumer scheduling and environment example, including a negative scope check, is sufficient. Stop on success.

@@ -25,6 +25,8 @@ def main():
         if path.startswith("oneshot/spec/proposal-demo"):
             if request.method == "POST":
                 calls.append((path.rsplit("/", 1)[-1], await request.json()))
+                if path.endswith("/decide"):
+                    return run("proposal-demo", "build", working="build")
                 if path.endswith("/shorten"):
                     proposal["editing"] = "running"
                     requested.set()
@@ -96,6 +98,40 @@ def main():
             page.get_by_role("button", name="환경 확인됨 · 바로 재개").click()
         assert calls[-1][1]["mode"] == "build"
         expect(resume).to_be_visible()
+
+        raw = "vision_model_quantized.onnx --force /api/x"
+        card = {"card_id": "a1b2c3d4e5f60718", "escalation_ts": 127, "scope": "design", "plain_status": "ready",
+                "title": "실행 방법을 골라 주세요", "problem_plain": "지금 기기에서는 속도와 정확도를 함께 맞추기 어렵습니다.",
+                "evidence_plain": "최근 검사에서 한 건이 기준을 충족하지 못했습니다.",
+                "options": [{"id": "opt_1", "label": "정확도 우선", "summary": "정확도를 그대로 유지합니다.",
+                             "tradeoff": "처리가 조금 더 걸립니다.", "recommended": True},
+                            {"id": "opt_2", "label": "속도 우선", "summary": "응답 시간을 유지합니다.",
+                             "tradeoff": "결과의 정확도가 낮아질 수 있습니다."}],
+                "technical_details": {"raw_proposal": raw}}
+        view.update(run("proposal-demo", "build", stopped={"reason": "proposal_decision", "detail": card["title"]},
+                        proposal={"ts": 127, "scope": "design", "text": raw, "blocks_resume": True, "card": card}))
+        page.reload()
+        direction = page.get_by_role("region", name="제품 방향 선택")
+        expect(direction.get_by_role("radio")).to_have_count(3)
+        expect(direction.get_by_text("추천", exact=True)).to_be_visible()
+        expect(resume).to_have_count(0)
+        assert not any(code in page.locator("body").inner_text() for code in (".onnx", "--force", "/api/x"))
+        submit = direction.get_by_role("button", name="선택한 방향으로 진행")
+        expect(submit).to_be_disabled()
+        direction.get_by_text("직접 방향 적기").click()
+        expect(submit).to_be_disabled()
+        direction.get_by_role("textbox").fill("두 조건을 모두 유지해 주세요.")
+        expect(submit).to_be_enabled()
+        details = direction.get_by_text("기술 근거 및 원문 보기")
+        details.click()
+        expect(direction.locator("pre")).to_contain_text(raw)
+        details.click()
+        expect(direction.locator("pre")).to_be_hidden()
+        direction.get_by_role("radio", name="속도 우선", exact=False).check()
+        with posting(page):
+            submit.click()
+        assert calls[-1] == ("decide", {"card_id": card["card_id"], "ts": 127, "option_id": "opt_2", "note": ""})
+        expect(direction).to_have_count(0)
     print("PASS: automatic proposal edit, preserved local draft and original, explicit approval of the edited text")
 
 

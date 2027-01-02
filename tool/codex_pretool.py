@@ -3,6 +3,7 @@
 # First, so the wait on the other imports and on stdin is watched and a credential deny armed.
 import hook_deadline
 import hook_diagnostics  # noqa: F401
+from contextlib import suppress
 import json
 from pathlib import Path
 import sys
@@ -51,6 +52,9 @@ def checked(payload: dict) -> dict | None:
         or owner_data.verdict(payload) or measure_self.verdict(payload, "codex")
     if denied:
         return denied
+    with suppress(Exception):  # Optional feedback, even in a credential session.
+        if denied := __import__("oneshot_guard_hook").verdict(payload):
+            return denied
     dialect = guard.shell_command(payload, "codex")[2]  # PowerShell on Windows: its strings are its own
     answer = edit_as_diff.verdict(payload, Path(str(payload.get("cwd") or Path.cwd())), dialect)
     if answer:

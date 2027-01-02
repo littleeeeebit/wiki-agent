@@ -32,7 +32,16 @@ import native_process
 
 HERE = Path(__file__).resolve().parent
 TOOLS = {"Bash", "PowerShell", "exec_command", "shell_command", "shell", "local_shell", "run_command", "pwsh", "bash"}
-INSPECT = {"git", "grep", "rg", "ls", "cat", "head", "tail", "find", "wc", "nvidia-smi", "tasklist", "netstat"}
+INSPECT = {
+    "git", "grep", "rg", "ls", "cat", "head", "tail", "find", "wc", "nvidia-smi", "tasklist", "netstat",
+    # Read-only PowerShell cmdlets & aliases: never download or launch external programs, so they must not
+    # trigger netcap proxy wrapping or per-call machine.sample() load-line spam into agent context.
+    "get-content", "gc", "type", "select-string", "sls", "get-childitem", "gci", "dir",
+    "select-object", "select", "where-object", "where", "sort-object", "sort", "measure-object",
+    "format-table", "ft", "format-list", "fl", "test-path", "get-item", "gi", "get-itemproperty",
+    "split-path", "join-path", "resolve-path", "write-output", "out-string", "convertfrom-json",
+    "convertto-json", "foreach-object", "group-object", "compare-object", "get-filehash", "get-location",
+}
 FETCHES = {"clone", "fetch", "pull", "submodule", "lfs", "ls-remote", "remote"}   # git's subcommands that download
 GIT_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
 SHELLS = {"bash", "sh", "pwsh", "powershell", "cmd"}   # their own text is read as its programs
@@ -238,6 +247,9 @@ def downloads(found: list) -> bool:
             sub = next((w for w in rest if not (w in GIT_VALUED and next(rest, None) or w.startswith("-"))), "")
             if sub in FETCHES:
                 return True
+        elif first in SHELLS and len(found) > 1:
+            # Inline shell invocation whose inner commands were already extracted into `found`.
+            continue
         elif first and first not in NOT_PROGRAMS and not (first in INSPECT or first == "sed" and "-n" in words[1:]):
             return True
     return False
@@ -490,8 +502,8 @@ def _resolve_session(payload: dict, windows: bool) -> dict | None:
     return None
 
 
-def _load_context(load: dict, mine: list[dict] | None, note: str = "") -> str:
-    line = machine.load_line(load, mine) if load else ""
+def _load_context(load: dict, mine: list[dict] | None, note: str = "", *, list_all: bool = True) -> str:
+    line = machine.load_line(load, mine, list_all=list_all) if load else ""
     busy = gpu_queue.active_gpu_grant() if load else False
     hint = (f"Recommended parallel workers now: {machine.adaptive_workers(load, gpu_busy=busy)} "
             "(cap PYTEST_XDIST_AUTO_NUM_WORKERS / CARGO_BUILD_JOBS).") if load else ""
@@ -523,12 +535,19 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
         proxy, note = "", f"내려받기 속도 상한 프록시를 띄우지 못했다 ({error})"
     if RANK[top] == 0 and not proxy and not note:   # a call left as it was carries nothing, as before plan 17
         return None
+    if RANK[top] == 0:
+        # Pure inspection/builtin call (e.g. a PowerShell download cmdlet proxied by netcap) starts no
+        # external binary or GPU job: skip expensive machine.sample() and per-call load-line context spam.
+        answer = context(note) if note else {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+        if proxy:
+            answer["hookSpecificOutput"]["updatedInput"] = given
+        return answer
     windows = os.name == "nt"   # the queue is Windows': elsewhere a GPU job is a program like any other
     try:
         load = machine.sample()
         session = _resolve_session(payload, windows)
         mine = own(load.get("holders"), session) if windows else None
-        line = _load_context(load, mine, note)
+        line = _load_context(load, mine, note, list_all=top == "gpu")
     except Exception:  # noqa: BLE001 -- the line is help, not a judgement
         load, session, mine, line = {}, None, None, note
     if top != "gpu" or not windows:

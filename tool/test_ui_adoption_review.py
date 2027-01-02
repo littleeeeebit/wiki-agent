@@ -307,6 +307,39 @@ def test_walk_never_swallows_a_missing_frame_after_a_click(tmp_path, monkeypatch
         browser.close()
 
 
+def test_walk_preserves_shared_data_and_allows_setup_and_mocks(tmp_path):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        writes = []
+
+        def server(route):
+            if route.request.method != "GET":
+                writes.append(route.request.method)
+            route.fulfill(content_type="text/html", body="""
+                <button onclick="fetch('/state', {method:'PUT'}).catch(()=>{})">Change</button>
+                <button onclick="fetch('/mock', {method:'POST'}).then(()=>this.textContent='Done')">Preview</button>
+            """)
+
+        page.context.route("**/*", server)
+        page.route("**/mock", lambda route: route.fulfill(body="ok"))
+
+        def load():
+            page.goto("http://localhost/")
+            page.evaluate("fetch('/prepare', {method:'POST'})")
+
+        load()
+        findings = []
+        clicks, _ = verify.walk(page, load, threading.Event(), tmp_path, "view", findings, {})
+        assert writes == ["POST", "POST"]
+        assert [c["label"] for c in clicks] == ["Preview"]
+        assert page.locator("button").last.inner_text() == "Done"
+        assert len(findings) == 1 and "PUT" in findings[0] and "Change" in findings[0]
+        browser.close()
+
+
 def test_walk_handles_navigation_and_invalid_links(tmp_path, monkeypatch):
     from playwright.sync_api import Error, sync_playwright
 

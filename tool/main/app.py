@@ -43,7 +43,7 @@ from . import architecture, channels, connect, improvements, loop, mobile, onesh
 from .runtime import server_owner
 from . import onboarding
 from . import (maintenance_intake, oneshot_budget, oneshot_chapters, oneshot_confirm, oneshot_dev_session, oneshot_dev_ui, oneshot_discard,
-               oneshot_fake_api, oneshot_measure, oneshot_pre_measure, oneshot_rescue, oneshot_review, oneshot_tell, oneshot_ui,
+               oneshot_fake_api, oneshot_measure, oneshot_pre_measure, oneshot_proposal_card, oneshot_rescue, oneshot_revision, oneshot_review, oneshot_tell, oneshot_ui,
                orphan_links, repo_tools, system_resources, ui_improve, ui_roles, verify_main)
 from . import ui_adopt, ui_candidates, ui_compose, ui_hand, ui_live, ui_refine, ui_steps, ui_variants  # noqa: F401 — register routes
 
@@ -91,11 +91,16 @@ async def lifespan(application: FastAPI):
         resume = loop.recover()
         planning.recover()
         oneshot.recover()
-        oneshot_spec.recover()
+        interrupted = oneshot_spec.recover()
         refactor.recover()
         ui_improve.recover()
         survey.recover()
         release_api.recover()
+        for repo, lane in interrupted or ():
+            try:
+                oneshot_spec.continue_interrupted(repo, lane)
+            except Exception as exc:
+                errorlog.record("oneshot-restart", exc, repo=repo, lane=lane)
         for repo, sid in resume:
             try:
                 loop.kick(repo, sid, automatic=True)
@@ -195,6 +200,7 @@ app.include_router(oneshot_discard.router)
 app.include_router(oneshot_android.router)
 app.include_router(oneshot_spec.router)
 app.include_router(oneshot_rescue.router)
+app.include_router(oneshot_revision.router)
 app.include_router(oneshot_needs.router)
 app.include_router(oneshot_review.router)
 app.include_router(oneshot_measure.router)
@@ -204,6 +210,7 @@ app.include_router(oneshot_chapters.router)
 app.include_router(oneshot_dev_ui.router)
 app.include_router(oneshot_tell.router)
 app.include_router(oneshot_confirm.router)
+app.include_router(oneshot_proposal_card.router)
 app.include_router(oneshot_fake_api.router)
 app.include_router(oneshot_front.router)
 app.include_router(oneshot_ui.router)

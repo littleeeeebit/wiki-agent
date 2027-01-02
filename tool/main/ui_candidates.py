@@ -17,7 +17,7 @@ from common import worktree_home
 from . import oneshot_ui_text, refactor, specs, ui_actions, ui_consistency, ui_improve, ui_references, ui_refine
 from . import ui_preview
 from .query import ROOT, current_repo
-from .ui_concepts import CONCEPTS, DEEP_FIELDS, concept_limits, concept_shape
+from .ui_concepts import ART_FIELDS, CONCEPTS, DEEP_FIELDS, concept_limits, concept_shape
 from .ui_verification import checked, local_repair, missing as missing, repair_text
 from .ui_mockups import LEGACY_BUILDER, bare_checkout as bare_checkout, mockup_blocks as mockup_blocks, shoot_mockups as shoot_mockups
 
@@ -196,7 +196,7 @@ def _concept_context(screens, preview):
 
 def concept_text(screens: list[dict], depth: str, marked: bool = False, *, preview=None) -> str:
     limits = ", ".join(f"`{key}` {limit}" for key, limit in concept_limits(len(preview or screens)).items()
-                       if depth != "polish" or key not in DEEP_FIELDS)
+                       if depth != "polish" or key not in DEEP_FIELDS and key not in ART_FIELDS)
     findings, source, marks = _concept_context(screens, preview)
     axes = "" if depth == "polish" else (
         "1. Craft-Native Evolution: perfect the native interaction with clear spatial hierarchy, controlled "
@@ -205,7 +205,8 @@ def concept_text(screens: list[dict], depth: str, marked: bool = False, *, previ
         "instruments, maps or archives as starting points only. Use distinct analogy_domain values. "
         "Give BOTH concepts a specific visual signature worth choosing: art direction, expressive type, "
         "palette, icon construction and a distinctive content treatment. Explain how it scales down to a "
-        "phone and survives in secondary states. A familiar interaction deserves as much finish as a bold one.\n\n")
+        "phone and survives in secondary states. A familiar interaction deserves as much finish as a bold one.\n\n"
+        + oneshot_ui_text.ART_BRIEF)
     return (source + f"Depth `{depth}`: {DEPTHS[depth]}.\n\n"
             + theme_contract(screens, depth)
             + "First, for each screen, its purpose: one line of who comes to it and what for. Then `hold`: what the "
@@ -250,7 +251,7 @@ def concept_text(screens: list[dict], depth: str, marked: bool = False, *, previ
             '"..."}, one per screen], "hold": "...", "label": "...", "concepts": [{"name": "a short name", "label": '
             '"...", "line": "the idea in one or two sentences", "pc": "the PC layout", "phone": "the phone layout", '
             + ("" if depth == "polish" else '"interaction_archetype": "...", "analogy_domain": "...", '
-               '"structural_transfer": "...", ')
+               '"structural_transfer": "...", ' + oneshot_ui_text.ART_EXAMPLE)
             + ('"references": []}, ' if preview else '"references": [{"url": "https://...", "take": "..."}]}, ')
             + f"exactly {CONCEPTS}]" + (marks if marked else "}. ")
             + ui_improve.LABELLED + f"\nMaximum characters per string, including spaces: {limits}. "
@@ -264,18 +265,20 @@ def took(item: dict) -> str:
     return (item.get("concept") or {}).get("name") or item["preset"]
 
 
-def aim(item: dict, attached: bool = False) -> str:
+def aim(item: dict, attached: bool = False, *, locked_only: bool = False) -> str:
     """What a candidate builds: its concept, or the one axis or move a candidate from before took. `attached`: the
     turn carries the reference pictures, as only the first build's does."""
 
     direction = (item.get("studio") or {}).get("direction")
     locked = f"Locked visual direction: {direction}\n" if direction else ""
-    if locked and item.get("mockups") and item.get("state") == "revise":
-        return locked
-    if c := item.get("concept"):
+    c = item.get("concept") or {}
+    art = "".join(f"{key.replace('_', ' ').capitalize()}: {c[key]}\n" for key in ART_FIELDS if c.get(key))
+    if locked and (locked_only or item.get("mockups") and item.get("state") == "revise"):
+        return locked + art
+    if c:
         idea = (f"{locked}Concept \"{c['name']}\": {c['line']}\nPC layout: {c['pc']}\nPhone layout: {c['phone']}\n"
                 + "".join(f"{key.replace('_', ' ').capitalize()}: {c[key]}\n"
-                          for key in DEEP_FIELDS if c.get(key)))
+                          for key in DEEP_FIELDS if c.get(key)) + art)
         refs = c.get("references") or []
         if not refs:
             return idea + ("References: none — compose from first principles using the concept's interaction "

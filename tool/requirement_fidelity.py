@@ -65,6 +65,17 @@ def answers(t: dict):
         yield context, t.get("text") or ""
 
 
+def _pending_words(o):
+    for t in o.get("tell_pending") or []:
+        if t.get("auto_approved"):
+            continue
+        for question, answer in answers(t):
+            if YES.search(answer):
+                yield question
+            yield answer
+        yield t.get("text") or ""
+
+
 def words(o: dict):
     yield o.get("sentence") or ""
     for t in o.get("talk") or []:
@@ -72,15 +83,10 @@ def words(o: dict):
             yield t["text"]
     changes = [*(o.get("told") or []), *(o.get("retold") or [])]
     for t in sorted(changes, key=lambda item: item.get("ts", 0)):
-        if t.get("scope") != "maintenance":
+        if t.get("scope") != "maintenance" and not t.get("auto_approved"):
             yield t.get("text") or ""
             yield from (w for w in t.get("words") or [] if isinstance(w, str))
-    for t in o.get("tell_pending") or []:
-        for question, answer in answers(t):
-            if YES.search(answer):
-                yield question
-            yield answer
-        yield t.get("text") or ""
+    yield from _pending_words(o)
     for rid, comment in (o.get("edit_comments") or {}).items():
         yield f"{rid} {comment}"
 
@@ -317,6 +323,8 @@ def authorized(o: dict, r: dict, removal: bool, addition: bool) -> bool:
         return False
     if r["id"] in (o.get("confirmed_req_edits") or ()):
         return True
+    if any(w.get("auto_approved") for w in o.get("tell_pending") or []):
+        return False
     comments = o.get("edit_comments") or {}
     if comments:
         comment = comments.get(r["id"], "").strip()
@@ -347,6 +355,44 @@ def original(o: dict, old: dict, r: dict, where: str) -> dict | None:
     if not authorized(o, old or r, removed, addition=where != "S2" and not downgraded and not lost):
         return _diff_item(old, r, removed, downgraded, changed, lost)
     return None
+
+
+def _authorized_invariants(o, tid, lost):
+    if tid in (o.get("rejected_req_edits") or ()):
+        return False
+    if tid in (o.get("confirmed_req_edits") or ()):
+        return True
+    for word in reversed(o.get("tell_pending") or []):
+        if word.get("auto_approved"):
+            continue
+        for line in SENTENCE.split(word.get("text") or ""):
+            if re.search(rf"(?<![A-Za-z0-9]){re.escape(tid)}(?![A-Za-z0-9])", line, re.I):
+                if KEEP.search(line):
+                    return False
+                if all(item in line for item in lost) and (EDIT.search(line) or REMOVE.search(line)):
+                    return True
+    return False
+
+
+def test_invariants(o, tests):
+    """Flag withdrawn outcomes, including a replaced test that omitted its original assertions."""
+    new = {t["id"]: t for t in tests}
+    blocked = []
+    for old in (o.get("design") or {}).get("tests") or []:
+        if not (before := old.get("invariants")):
+            continue
+        tid = old["id"]
+        updated = new.get(tid, {})
+        after = updated.get("invariants", [])
+        if not isinstance(after, list) or not all(isinstance(v, str) for v in after):
+            raise ValueError(f"{tid}: invariants는 문자열 목록이어야 합니다.")
+        lost = set(before) - {v.strip() for v in after}
+        if lost and not _authorized_invariants(o, tid, lost):
+            blocked.append(_diff_item({"text": old.get("then"), "postconditions": before},
+                                      {"id": tid, "text": updated.get("then"), "postconditions": after},
+                                      not updated, False, bool(updated), lost))
+    if blocked:
+        raise UnauthorizedRequirementsError(blocked)
 
 
 def requirements(spec: dict, reqs: list[dict], where: str) -> None:

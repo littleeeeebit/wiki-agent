@@ -237,6 +237,65 @@ def test_a_refusal_goes_to_the_build_each_time_until_the_round_cap_stops_the_run
     assert "음수 금액을 받는다" in oneshot_review.build_turn(specs.load("budget", oneshot.BRANCH))
 
 
+def test_capped_probe_keeps_candidate_pending_until_gate_and_demands_resolution_in_final_review(reviewed):
+    import threading
+    from types import SimpleNamespace
+    from main import oneshot_rrsi as search
+
+    tree, head, _ = reviewed
+    previous = [{"verdict": "refuse", "head": h, "findings": [P1]} for h in ("one", "two")]
+    item = {"stage": "build", "head": head, "scope": search.scope(o(), "build"), "verdict": "pending",
+            "seconds": 8, "audit": {"patch_sig": "changes"}}
+    spec = oneshot_spec.saved("budget", oneshot={"review_head": head, "reviews": previous,
+                                                "rrsi": {"history": [item]}})
+    finding = {**P1, "evidence": "deferred evidence from candidate"}
+    with patch.object(oneshot_spec, "saved", wraps=oneshot_spec.saved) as saved, patch.object(oneshot_build, "send") as send:
+        oneshot_review.decided("budget", oneshot_spec.store("budget"), spec,
+                               {"verdict": "refuse", "head": head, "findings": [finding]})()
+        assert saved.call_count == 1
+        send.assert_called_once_with("budget", "build", "", verify_head=head)
+    state = o()["rrsi"]
+    assert state["history"][-1]["verdict"] == "pending" and not state.get("forbidden_paths")
+    assert state["deferred_p1"] == {f"{head}:0": finding}
+    run = SimpleNamespace(verify_head=head, passed=True, halt=threading.Event())
+    result = search.complete({**o(), "review_head": None}, run, {}, 5)
+    assert result["rrsi"]["history"][-1]["verdict"] == "accepted"
+    spec = oneshot_spec.saved("budget", oneshot={"review_head": None, "stage": "review", **result})
+    rules = oneshot_review.ruled(spec, tree, head)
+    text = oneshot_review.review_text(spec, head, "full diff", rules)
+    assert "full diff" in text and finding["evidence"] in text and "resolutions" in text
+    allow = {"head": head, "verdict": "approve"}
+    with pytest.raises(ValueError, match="resolutions"):
+        oneshot_review.verdict_of(allow, head, rules=rules)
+    assert not search.update(spec, {"reviews": [allow]})
+    proof = {f"{head}:0": "budget_app.py:2 입력 경계에서 음수 거부 확인"}
+    accepted = oneshot_review.verdict_of({**allow, "resolutions": proof}, head, rules=rules)
+    oneshot_spec.saved("budget", oneshot={"reviews": [*previous, accepted]})
+    assert o()["rrsi"]["selected"] == head and not o()["rrsi"].get("deferred_p1")
+
+
+def test_repeated_speculative_filters_after_measurement_require_arbitration_without_approval(reviewed):
+    _, head, _ = reviewed
+    finding = {**P1, "blocking_basis": "heuristic", "recall_risk": "small valid pool could become empty"}
+    refuse = {"head": head, "verdict": "refuse", "findings": [finding]}
+    assert oneshot_review.verdict_of(refuse, head)["findings"] == [finding]
+    before = {**o(), "reviews": [refuse]}
+    for change in ({"area": "other"}, {"location": "other.py:1"}):
+        found = {**refuse, "findings": [{**finding, **change}]}
+        assert oneshot_review.conflicted(before, found)[0]["why"] == "stalled"
+        assert not oneshot_review.conflicted({**before, "measures": []}, found)
+    for change in ({"severity": "P0"}, {"fake": "service"}, {"reason": "contract weakened"},
+                   {"reason": "security"}, {"reason": "forbidden source"}, {"reason": "hard-coded"},
+                   {"blocking_basis": "runtime"}):
+        found = {**refuse, "findings": [{**finding, **change}]}
+        assert not oneshot_review.conflicted(before, found)
+        assert not oneshot_review.conflicted(before, {**found, "findings": [finding, *found["findings"]]})
+        assert oneshot_review.blocking(found, before)
+    oneshot_spec.saved("budget", oneshot={"reviews": [refuse]})
+    oneshot_review.decided("budget", oneshot_spec.store("budget"), oneshot_spec.spec_of("budget"), refuse)
+    assert o()["stage"] == "conflict" and o()["conflicts"] and not o().get("review")
+
+
 def test_an_area_refused_again_and_again_is_remembered_and_its_mechanism_replaced_without_stopping(reviewed):
     _, head, sent = reviewed
     moved = {**P1, "location": "budget_app.py:9", "reason": "0 원을 받는다", "area": "Amount  Validation"}
@@ -537,6 +596,128 @@ def test_the_added_lines_count_a_line_that_starts_with_two_plus_signs(reviewed):
     s = specs.load("budget", oneshot.BRANCH)
     with oneshot_review.seen_at(s, oneshot_spec.store("budget")) as seen:
         assert oneshot_review.frozen(s, seen)[2] == 3   # budget_app.py's two lines and this
+
+
+def test_large_review_indexes_the_numbered_diff_without_copying_source(reviewed):
+    tree, _, _ = reviewed
+    (tree / "many rows.js").write_text("reviewBody()\n" * 520, encoding="utf-8")
+    git(tree, "add", "many rows.js")
+    git(tree, "commit", "-m", "many")
+    oneshot_spec.saved("budget", oneshot={"built_head": git(tree, "rev-parse", "HEAD")})
+    s = specs.load("budget", oneshot.BRANCH)
+    with oneshot_review.seen_at(s, oneshot_spec.store("budget")) as seen:
+        _, how, added = oneshot_review.frozen(s, seen)
+        lines = oneshot_review.read_tools.diff_file(seen).read_text(encoding="utf-8").splitlines()
+    first = next(i for i, line in enumerate(lines, 1) if line.startswith("diff --git a/many rows.js "))
+    assert added == 522 and f"{first}-{len(lines)} +520 -0 many rows.js" in how
+    assert "reviewBody" not in how
+
+
+def test_first_final_refusal_anchors_delta_and_only_new_unrelated_p1_is_demoted(reviewed):
+    tree, first, _ = reviewed
+    store = oneshot_spec.store("budget")
+    spec = oneshot_spec.spec_of("budget")
+    with oneshot_review.seen_at(spec, store) as seen:
+        oneshot_review.frozen(spec, seen)
+        assert "budget_app.py" in oneshot_review.read_tools.diff_file(seen).read_text(encoding="utf-8")
+    (tree / "repair.py").write_text("amount = 1\n", encoding="utf-8")
+    git(tree, "add", "repair.py")
+    git(tree, "commit", "-m", "repair")
+    head = git(tree, "rev-parse", "HEAD")
+    prior = {"verdict": "refuse", "head": first, "findings": [P1]}
+    spec = oneshot_spec.saved("budget", oneshot={"built_head": head, "reviews": [prior]})
+    rules = oneshot_review.ruled(spec, tree, head)
+    with oneshot_review.seen_at(spec, store) as seen:
+        _, how, _ = oneshot_review.frozen(spec, seen, rules)
+        delta = oneshot_review.read_tools.diff_file(seen).read_text(encoding="utf-8")
+    assert "prior final review" in how and "repair.py" in delta and "budget_app.py" not in delta
+    assert rules["since"] == first and rules["changed"] == {"repair.py": [(1, 1)]}
+    new = {**P1, "area": "unrelated"}
+    findings = [new, {**new, "severity": "P0"}, {**new, "location": "repair.py:1"}, P1,
+                {**new, "repro": "Calling add(2) reads the new repair.py amount and returns 1."}]
+    def judge(items):
+        return oneshot_review.verdict_of({"head": head, "verdict": "refuse", "findings": items}, head, rules=rules)
+    assert [f["severity"] for f in judge(findings)["findings"]] == ["P2", "P0", "P1", "P1", "P1"]
+    assert judge([new])["verdict"] == "approve"
+
+
+@pytest.mark.parametrize("case", ["probe", "unrelated", "empty"])
+def test_final_review_falls_back_to_full_diff_without_an_audited_ancestor_delta(reviewed, case):
+    tree, first, _ = reviewed
+    if case != "empty":
+        (tree / "other.py").write_text("x = 1\n", encoding="utf-8")
+        git(tree, "add", "other.py")
+    git(tree, "commit", "--allow-empty", "-m", "next")
+    head = git(tree, "rev-parse", "HEAD")
+    other = git(tree, "commit-tree", "HEAD^^{tree}", "-m", "unrelated") if case == "unrelated" else first
+    prior = {"verdict": "refuse", "head": other, "findings": [P1], "is_probe": case == "probe"}
+    spec = oneshot_spec.saved("budget", oneshot={"built_head": head, "reviews": [prior]})
+    with oneshot_review.seen_at(spec, oneshot_spec.store("budget")) as seen:
+        oneshot_review.frozen(spec, seen)
+        assert "budget_app.py" in oneshot_review.read_tools.diff_file(seen).read_text(encoding="utf-8")
+    assert oneshot_review.ruled(spec, tree, head)["changed"] is None
+
+
+def test_followup_review_lists_only_files_changed_since_previous_reviewed_head(reviewed):
+    tree, first_head, _ = reviewed
+    (tree / "followup.js").write_text("export const ok = true;\n", encoding="utf-8")
+    git(tree, "add", "followup.js")
+    git(tree, "commit", "-m", "followup fix")
+    second_head = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={
+        "built_head": second_head,
+        "reviews": [{"head": first_head, "verdict": "refuse", "findings": [P1]}],
+    })
+    s = specs.load("budget", oneshot.BRANCH)
+    with oneshot_review.seen_at(s, oneshot_spec.store("budget")) as seen:
+        _, how, _ = oneshot_review.frozen(s, seen)
+    assert f"Files changed since the last reviewed HEAD `{first_head[:12]}`" in how
+    assert "+1 -0 followup.js" in how
+    assert "+2 -0 budget_app.py" not in how.split("Files changed since the last reviewed HEAD", 1)[1]
+
+    # When a later build already passed preliminary review/gate (built_head) and a measurement fix commits on top,
+    # the incremental index anchors on that verified built_head instead of the older refused head.
+    (tree / "measure_fix.js").write_text("export const fixed = true;\n", encoding="utf-8")
+    git(tree, "add", "measure_fix.js")
+    git(tree, "commit", "-m", "fix measure")
+    third_head = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={
+        "built_head": second_head, "review_head": third_head,
+        "rrsi": {"history": [{"head": second_head, "probe": "checked", "evaluation": {"level": 1}}]},
+        "reviews": [{"head": first_head, "verdict": "refuse", "findings": [P1]}],
+    })
+    s2 = specs.load("budget", oneshot.BRANCH)
+    with oneshot_review.seen_at(s2, oneshot_spec.store("budget")) as seen:
+        _, how2, _ = oneshot_review.frozen(s2, seen)
+        probe_diff = oneshot_review.read_tools.diff_file(seen).read_text(encoding="utf-8")
+    assert f"Incremental preliminary diff since the previously verified HEAD `{second_head[:12]}`" in how2
+    assert f"Files changed since the previously verified HEAD `{second_head[:12]}`" in how2
+    tail = how2.split("Files changed since the previously verified HEAD", 1)[1]
+    assert "+1 -0 measure_fix.js" in tail and "followup.js" not in tail
+    assert "measure_fix.js" in probe_diff and "followup.js" not in probe_diff
+
+    # The final review anchors on the last final refusal, never just the later verified build.
+    oneshot_spec.saved("budget", oneshot={"built_head": third_head, "review_head": None})
+    s3 = specs.load("budget", oneshot.BRANCH)
+    with oneshot_review.seen_at(s3, oneshot_spec.store("budget")) as seen:
+        _, how3, _ = oneshot_review.frozen(s3, seen)
+        full_diff = oneshot_review.read_tools.diff_file(seen).read_text(encoding="utf-8")
+    assert "Incremental preliminary diff" not in how3
+    assert "followup.js" in full_diff and "measure_fix.js" in full_diff
+
+
+def test_cleanly_interrupted_review_auto_resumes_on_restart(reviewed):
+    _, head, _ = reviewed
+    oneshot_spec.saved("budget", oneshot={
+        "stage": "review", "working": None, "inflight": None, "built_head": head,
+        "stopped": {"reason": "restart", "state": "review", "detail": "서버가 꺼지는 중이라 멈췄다",
+                    "continue_review": head},
+    })
+    assert ("budget", "") in oneshot_spec.recover()
+    resumed = []
+    with patch.object(oneshot_spec, "resume_run", lambda repo, body, spec, **kw: resumed.append((repo, kw.get("automatic")))):
+        oneshot_spec.continue_interrupted("budget", "")
+    assert resumed == [("budget", True)]
 
 
 def test_a_quoted_path_keeps_its_escapes_and_its_literal_hangul():
@@ -1070,3 +1251,24 @@ def test_a_core_slices_part_follows_module_calls_and_requirement_anchored_items(
     design, reqs = oneshot_slice.part(spec_)
     shown = {it["id"] for items in design.values() for it in items}
     assert shown == {"M2", "X1", "A1", "T1", "P1"} and [r["id"] for r in reqs] == ["R1"]
+
+
+def test_earlier_text_compacts_superseded_and_older_reasons_while_keeping_latest_and_areas():
+    long_old = "A" * 500
+    long_resolved = "B" * 500
+    long_latest = "C" * 500
+    reviews = [
+        {"verdict": "refuse", "findings": [
+            {"severity": "P1", "area": "router-scope", "location": "a.py:1", "reason": long_old},
+            {"severity": "P1", "area": "card-prose", "location": "b.py:2", "reason": long_resolved},
+        ]},
+        {"verdict": "refuse", "findings": [
+            {"severity": "P1", "area": "router-scope", "location": "a.py:9", "reason": long_latest},
+        ]},
+    ]
+    text = oneshot_review.earlier_text(reviews)
+    payload = json.loads(text.split("```json\n")[1].split("\n```")[0])
+    assert len(payload) == 3
+    assert payload[0]["area"] == "router-scope" and len(payload[0]["reason"]) < 200
+    assert payload[1]["area"] == "card-prose" and len(payload[1]["reason"]) < 260
+    assert payload[2]["area"] == "router-scope" and payload[2]["reason"] == long_latest

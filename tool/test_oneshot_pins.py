@@ -5,7 +5,7 @@ from unittest.mock import patch
 import pytest
 from fastapi import HTTPException
 
-from main import handoff, oneshot_pins, oneshot_spec, oneshot_stuck, specs
+from main import handoff, oneshot_pins, oneshot_slice, oneshot_spec, oneshot_stuck, specs
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_build import Turn, built_world, fenced, git, o, report, spec, write  # noqa: F401
 from test_oneshot_spec import world  # noqa: F401
@@ -92,6 +92,60 @@ def sliced(active: str, slices: list[dict], **oneshot) -> dict:
 
     return oneshot_spec.saved("budget", oneshot={"stage": "build", "working": "build", "slices": slices,
                                                  "active_slice": active, **oneshot})
+
+
+@pytest.mark.parametrize("slice_at, fix_at, winner", [(20, 10, "S9"), (10, 10, "F4"), (None, None, "F4")])
+def test_screen_pins_follow_merge_time_and_keep_the_last_entry_on_ties(slice_at, fix_at, winner):
+    def merged(sid, at):
+        return {"id": sid, "status": "merged", "contract": ["shared.kt"], "merge": {"at": at, "commit": f"c-{sid}"}}
+
+    run = {"oneshot": {"slices": [merged("S9", slice_at)], "fixes": [merged("F4", fix_at)]}}
+    assert oneshot_slice.screen_record(run)["pins"] == [
+        {"slice": winner, "commit": f"c-{winner}", "contract": ["shared.kt"]}]
+
+
+def contract_commit(tree, version):
+    write(tree, "test_cost.py", f"assert cost == {version}\n")
+    write(tree, "contracts.txt", f"version={version}")
+    git(tree, "add", "test_cost.py", "contracts.txt")
+    git(tree, "commit", "-qm", f"contracts {version}")
+    return git(tree, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("source", ["synced", "base"])
+def test_screen_pins_follow_synced_main_but_reject_edits_and_reverts(world, source):  # noqa: F811
+    old, main = contract_commit(world, 1), contract_commit(world, 2)
+    screen = {"base": old, "pins": [
+        {"commit": old, "contract": ["test_cost.py"]}, {"commit": old, "contract": ["contracts.txt"]}]}
+    screen[source] = main
+    run = {"oneshot": {"screen": screen}}
+    with patch.object(specs, "sh", wraps=specs.sh) as sh:
+        assert list(oneshot_pins.screen_differences(world, run)) == []
+    assert [c.args[0] for c in sh.call_args_list if c.args[0][1] == "merge-base"] == [
+        ["git", "merge-base", "--is-ancestor", old, main]]
+    write(world, "test_cost.py", "assert (cost == 2)\n")
+    assert not oneshot_pins.screen_pinned(world, run)
+    write(world, "test_cost.py", "assert cost == 1\n")
+    git(world, "commit", "-qm", "screen reverted the test", "--", "test_cost.py")
+    write(world, "contracts.txt", "tampered")
+    assert [name for name, *_ in oneshot_pins.screen_differences(world, run)] == ["test_cost.py", "contracts.txt"]
+
+
+def test_screen_pin_keeps_the_original_when_main_is_unrelated_or_lacks_the_file(world):  # noqa: F811
+    old = contract_commit(world, 1)
+    screen = {"pins": [{"commit": old, "contract": ["contracts.txt"]}]}
+    run = {"oneshot": {"screen": screen}}
+    git(world, "rm", "contracts.txt")
+    git(world, "commit", "-qm", "removed contract")
+    screen["synced"] = git(world, "rev-parse", "HEAD")
+    assert "contracts.txt" in oneshot_pins.screen_pinned(world, run)
+    write(world, "contracts.txt", "tampered")
+    assert "contracts.txt" in oneshot_pins.screen_pinned(world, run)
+    git(world, "checkout", "-qb", "unrelated", f"{old}^")
+    screen["synced"] = contract_commit(world, 3)
+    assert "contracts.txt" in oneshot_pins.screen_pinned(world, run)
+    screen["pins"][0]["commit"] = f"{old}^"   # even an ancestor must contain the original file
+    assert "contracts.txt" in oneshot_pins.screen_pinned(world, run)
 
 
 def test_a_slice_pins_its_own_contract_files_and_a_merged_slices_file_is_no_conflict(built_world):  # noqa: F811

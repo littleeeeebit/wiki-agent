@@ -1,0 +1,28 @@
+# Step 73 — Keep one proven reference and learn from partial repairs
+
+## Decision on every normal host result
+
+One trial is one real candidate under a fixed scope and contract. Reuse step 72 and the existing history. The root describes only that candidate. The reference for repair can be a partial result. It never implies release approval. Reconstruct the reference and useful alternatives from the existing comparable history. Do not create another database, checkout, score, evaluator or search loop.
+
+1. Compare only genuine host observations with stable obligations. Include the test cohort, inputs, declared metric IDs, units and limits, mode and relevant revision in the applicable identity. A changed contract starts an independent comparison. A truncated report cannot create an easier contract. Later phases may extend existing observations but cannot silently drop earlier successes. An unobserved criterion remains 0 and prevents credit for preserving it. Distinguish this from an observed regression. No new evidence on a replay.
+2. Keep one reference, initially the first usable candidate. For the same obligations let P be the reference's verified IDs and C the current candidate's verified IDs. Protect P. Promote only when P is a proper subset of C. Keep P for equal sets, subsets and mixed gains and losses. Bootstrap and first startup recovery follow step 72. Cost may break equivalent ties only. Returning to a previously proven set is no improvement. Never protect the union of different candidates. Every promotion must be justified by one candidate.
+3. Preserve incomparable alternatives as repair examples only. Keep one representative per distinct useful set and drop dominated examples from the active view, without deleting history. A strict subset with no new success has no donor role. Exclude stale, superseded, interrupted, blocked, replayed or incomparable evidence. Selection must not depend on how many IDs are green. The reference is an evidence pointer, never permission to reset a worktree.
+4. In the existing worker context give the reference head and obligations to preserve, the latest verified losses and unobserved obligations separately, and a relevant alternative head with its transferable gains and conflicts. Focus on an unresolved target in stable contract order and show only the useful example for the current repair, keeping other examples in history. A worker may inspect the actual difference, preserve the working behavior and adapt the mechanism. Never merge passes in memory, blindly cherry-pick, treat an example as accepted, or expose private answers. Keep failed-path memory tied to the actual change and failure so a known regression is avoided without blacklisting the gain. No new prompt round.
+5. Use that same promotion decision for progress, stall and pruning. Do not let an oscillation, a switched target, a new donor or a cheaper trial reset convergence. Retain authority of genuine release gates and existing budgets. No extra checks, model calls, probes, retries, oververification or reward hacking. Do not repeat the last failed patch unchanged. Use the normal host run as the sole source of new evidence.
+
+## Apply the same rule at the remaining selection boundaries
+
+The optional two-candidate repair must use the scoped measured reference when available. Leave Pareto telemetry passive. A speculative base must still satisfy the current ancestry and worktree guards. Never choose it by aggregate objectives.
+
+Treat host scenario violations as vetoes by identity. Swapping a latency violation on one scenario for the same number on another is a new loss. Reuse the host's kind and scenario identity without storing private detail. New violations preclude promotion even alongside metric gains, both for measured selection and the trial reference. Do not give progress just for a smaller violation count. Preserve safety rollback authority and raw observations. Reuse existing evidence, with one focused offline case for a gain that swaps violations.
+
+## One compact offline trace
+
+On ten fixed IDs, A passes {1,5,6}, B passes {6,7,8,9,10}, C passes {2,4}. A stays the reference. B and C are useful examples. No union is a pass. D passes {1,5,6,7} and advances even though B has five and C has unique successes. Losing 7 and restoring D earns no second advance. In a monotone three to five then four sequence, keep the five if the four are a subset. The same logic must preserve real observed startup, test and measurement successes. Use focused sequences only.
+
+## Evidence behind the design
+
+- [SWE-bench grading](https://github.com/SWE-bench/SWE-bench/blob/main/swebench/harness/grading.py) separates failures to repair from passes to preserve. Keep these obligations by ID.
+- [GEPA state](https://github.com/gepa-ai/gepa/blob/main/src/gepa/core/state.py), [candidate selection](https://github.com/gepa-ai/gepa/blob/main/src/gepa/gepa_utils.py) and [merge](https://github.com/gepa-ai/gepa/blob/main/src/gepa/proposer/merge.py) retain useful examples per case and use ancestry. Our subset rule is stricter than collective coverage and requires no sampling or scoring.
+- [Repair-the-Repair, December 2026](https://arxiv.org/abs/2612.41320) studies partial repairs that introduce regressions. [ErrorBook-RSI, December 2026](https://arxiv.org/abs/2612.16674) separates gains and regressions. Use these two lists in the next normal repair. Its experiments concern grading and review. They do not establish an effect size here.
+- [SpecBench, May 2026](https://arxiv.org/abs/2605.21384) and its [evaluator](https://github.com/WecoAI/SpecBench/blob/main/benchmarks/spec_bench/adapter.py) motivate keeping independent private evidence outside the worker prompt. Reuse current host checks.

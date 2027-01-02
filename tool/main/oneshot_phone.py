@@ -1,5 +1,4 @@
-"""oneshot's phone round for an Android app: after the emulator loop's two clean critiques, one round on the
-owner's own phone before R3 (step 7f1).
+"""After two clean critiques the owner chooses a phone or a fresh managed emulator for the round before R3.
 
 `docs/plans/oneshot/7-android.md` ("Before R3 — one round on the owner's phone") is the design. The run waits
 at `phone`, saved, with no timeout: a restart returns to the same prompt. The owner picks a connected phone
@@ -15,6 +14,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import subprocess
 import threading
 import time
 from contextlib import contextmanager
@@ -32,7 +32,7 @@ from . import oneshot, oneshot_android, oneshot_build, oneshot_device as device,
 from .oneshot_profile import kinds_of, shape
 
 STAGE = "phone"
-SERIAL = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+SERIAL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,127}$")
 # Where the package manager keeps an app: internal storage, or an adopted volume (`/mnt/expand/<uuid>/app`).
 SHOT = re.compile(r"S[1-9]\d*-phone-(empty|full|loading|error)\.png")
 APK_PATH = re.compile(r"(/data|/mnt/expand/[0-9a-fA-F-]{1,64})/app/[A-Za-z0-9._=~+/-]+/base\.apk")
@@ -40,7 +40,7 @@ LOCKED = ("mDreamingLockscreen=true", "isKeyguardShowing=true", "mShowingLockscr
 SWIPES = 4
 
 router = APIRouter()
-_adb = threading.Lock()   # one owned USB server at a time: Windows lets one ADB server hold a phone
+_adb = threading.Lock()   # one owned phone server at a time, sharing its private pairing keys
 _halts: dict[str, threading.Event] = {}
 # A stop and the round's own end are decided under one lock: once a round settled what stays on the phone
 # (`_final`), a stop is refused, so an accepted stop always means the apps come off and nothing passes.
@@ -50,6 +50,16 @@ _final: set[str] = set()
 
 def base(repo: str) -> Path:
     return oneshot_spec.store(repo).folder / "phone"
+
+
+def keys_dir() -> Path:
+    return oneshot.RUNS / "phone-adb-home"
+
+
+def addresses(o: dict) -> list[str]:
+    phone = o.get("phone") or {}
+    serial = phone.get("serial") or ""
+    return [*(phone.get("wifi_addresses") or []), *([serial] if ":" in serial else [])]
 
 
 def adb_tool() -> dict:
@@ -63,7 +73,7 @@ def adb_tool() -> dict:
 
 @contextmanager
 def phone_server(repo: str):
-    """The run's own USB ADB server in a fresh folder, an earlier one cleaned first; one at a time."""
+    """The run's own phone ADB server in a fresh folder, an earlier one cleaned first; one at a time."""
 
     if not _adb.acquire(blocking=False):
         raise ValueError("다른 휴대폰 작업이 ADB 서버를 쓰고 있다 — 끝난 뒤 다시 한다")
@@ -71,7 +81,7 @@ def phone_server(repo: str):
         device.cleaned(base(repo))
         home = base(repo) / f"r{time.time_ns()}"
         home.mkdir(parents=True)
-        with android_phone.serve(home, adb_tool()):
+        with android_phone.serve(home, adb_tool(), keys_dir=keys_dir()):
             yield home
     finally:
         _adb.release()
@@ -264,18 +274,52 @@ def measure(d: device.Device, spec: dict) -> tuple[dict, int | None]:
     return frames, used
 
 
+def drive_emulator(repo: str, spec: dict, frozen: Path, stopped) -> dict:
+    """Inspect and measure the frozen APKs on a disposable emulator with its own ADB server."""
+
+    o = spec["oneshot"]
+    profile = o["profile"]["device"]
+    size = device.DEVICES[profile]
+    n = int((o.get("phone") or {}).get("round") or 0) + 1
+    emu_base = base(repo) / "emulator"
+    device.cleaned(emu_base)
+    device.halted(stopped)
+    home = emu_base / f"r{time.time_ns()}"
+    home.mkdir(parents=True)
+    with android_owned.boot(home, device.tools(), device={k: size[k] for k in ("width", "height", "dpi")}):
+        device.halted(stopped)
+        d = device.Device(home, o["device"], size, frozen)
+        for apk, package in device.apks(o["device"]):
+            d.install(apk, package)
+        env = oneshot_needs.gate_env(spec, None)
+        findings = device.inspect(d, spec, base(repo) / "shots" / f"p{n}", stopped,
+                                  given=oneshot_needs.given_in(spec, env), hide=oneshot_needs.hidden(spec, env))
+        device.halted(stopped)
+        frames, used = measure(d, spec)
+        device.halted(stopped)
+    with _ending:
+        device.halted(stopped)
+        _final.add(repo)
+    passed = not any(f["severity"] == "high" for f in findings)
+    return {"status": "passed" if passed else "failed", "round": n, "model": f"에뮬레이터 ({profile})",
+            "emulator": True, "size": size, "findings": findings, "timing": frames, "memory_kb": used,
+            "head": o["front_built_head"], "apks": o["apks"], "front_build": o.get("front_build"), "detail": ""}
+
+
 def drive(repo: str, home: Path, spec: dict, frozen: Path, stopped) -> dict:
     """The round on the picked phone, installing from `frozen`, the APKs copied out of the worktree and checked
     against the emulator's look: its outcome, `passed`, `failed` with findings, or why it did not run."""
 
     o = spec["oneshot"]
     serial, keep, n = o["phone"]["serial"], bool(o["phone"].get("keep")), int(o["phone"].get("round") or 0) + 1
-    found = android_phone.listed(home)
+    found = android_phone.listed(home, addresses(o))
     tidy(repo, home, found)
-    picked = next((x for x in found if x["serial"] == serial), None)
-    if not picked or picked["state"] != "device":
-        return {"status": "missing", "detail": f"`{serial}` 휴대폰이 연결돼 있지 않거나 USB 디버깅을 허용하지 않았다"}
+    picked = next((x for x in found if x["serial"] == serial), {})
+    if picked.get("state") != "device":
+        return {"status": "missing", "detail": f"`{serial}` 휴대폰이 연결돼 있지 않거나 USB 또는 무선 디버깅을 허용하지 않았다"}
     android_phone.bind(home, serial)
+    if call(home, "shell", "getprop", "ro.kernel.qemu").strip() == "1":
+        return {"status": "emulator", "detail": "에뮬레이터에서는 검사할 수 없다. 실제 휴대폰을 선택한다"}
     if locked(home):
         return {"status": "locked", "detail": "휴대폰이 잠겨 있다 — 잠금을 풀고 화면을 켠 채로 다시 시작한다"}
     packages = [p for _, p in device.apks(o["device"])]
@@ -358,8 +402,11 @@ def phone_round(repo: str) -> None:
             review.rebuild(repo, store, "휴대폰에 올릴 APK 가 에뮬레이터 검사를 통과한 것과 다르다", front_build.STAGE)
             return None
         try:
-            with phone_server(repo) as home:
-                outcome = drive(repo, home, spec, frozen, stopped)
+            if (o.get("phone") or {}).get("emulator"):
+                outcome = drive_emulator(repo, spec, frozen, stopped)
+            else:
+                with phone_server(repo) as home:
+                    outcome = drive(repo, home, spec, frozen, stopped)
         except Exception as exc:   # a phone pulled out, a refused command, a stop: the prompt stands again
             outcome = {"status": "stopped" if stopped() else "error",
                        "detail": "휴대폰 회차를 멈췄다" if stopped() else f"휴대폰 회차가 끝나지 못했다 — {exc}"}
@@ -386,12 +433,13 @@ def settled(repo: str, outcome: dict):
             oneshot_spec.saved(repo, oneshot={"phone": {**result, "status": "waiting"}, "working": None})
             return None
         high = [f for f in outcome["findings"] if f["severity"] == "high"]
+        target = "the managed emulator" if outcome.get("emulator") else "the owner's phone"
         # As the critic's fixes: `working` and `fix` are saved before the turn goes, and the stop rule counts
         # its two clean rounds afresh, so the phone sees the fix only after the emulator loop passed it again.
         oneshot_spec.saved(repo, oneshot={
             "phone": result, "stage": front_build.STAGE, "attempts": 0, "working": front_build.STAGE,
             "critique_base": len(o.get("critiques") or []),
-            "fix": {"who": f"The run's round on the owner's phone ({outcome['model'] or 'a physical phone'}) found these",
+            "fix": {"who": f"The run's round on {target} ({outcome['model'] or 'a physical phone'}) found these",
                     "findings": high}})
     return lambda: oneshot_build.screen_sync(repo) and oneshot_build.send(
         repo, front_build.STAGE, oneshot_critique.front_turn(oneshot_spec.spec_of(repo)))
@@ -431,9 +479,18 @@ oneshot_spec.RECOVERS.append(earlier)
 
 # -- HTTP ----------------------------------------------------------------------------------------------
 
+class Address(BaseModel):
+    address: str
+
+
+class Pair(Address):
+    code: str
+
+
 class Pick(BaseModel):
-    serial: str
+    serial: str = ""
     keep: bool = False
+    emulator: bool = False
 
 
 def refused(exc: Exception) -> HTTPException:
@@ -451,30 +508,60 @@ def phone_shot(repo: str, n: int, name: str) -> FileResponse:
     return FileResponse(path, media_type="image/png")
 
 
-@router.get("/api/oneshot/spec/{repo}/phone/devices")
-def devices(repo: str) -> dict:
-    """The phones the run's own server sees, each with its state and model; a pending cleanup on one of
-    them is finished on the way. At any stage: a passed round's cleanup can be pending at R3."""
-
+@contextmanager
+def available(repo: str):
     if oneshot_spec.spec_of(repo)["oneshot"].get("working") == STAGE:
         raise HTTPException(409, "휴대폰 회차가 돌고 있다 — 끝난 뒤 다시 한다")
     try:
         with phone_server(repo) as home:
-            found = android_phone.listed(home)
-            tidy(repo, home, found)
-    except ValueError as exc:
+            yield home
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
         raise refused(exc) from exc
+
+
+@router.post("/api/oneshot/spec/{repo}/phone/pair")
+def pair(repo: str, body: Pair) -> dict:
+    with available(repo) as home:
+        detail = android_phone.pair(home, body.address, body.code)
+    return {"ok": True, "address": body.address, "detail": detail}
+
+
+def listing(repo: str, home: Path, reconnect: list[str]) -> dict:
+    found = android_phone.listed(home, reconnect)
+    tidy(repo, home, found)
     return {"devices": found, "owned": owning(oneshot_spec.spec_of(repo)["oneshot"])}
+
+
+@router.post("/api/oneshot/spec/{repo}/phone/connect")
+def connect(repo: str, body: Address) -> dict:
+    with available(repo) as home:
+        addr = body.address
+        android_phone.connect(home, addr)
+        with oneshot._lock:
+            phone = oneshot_spec.spec_of(repo)["oneshot"].get("phone") or {}
+            saved = [a for a in phone.get("wifi_addresses") or [] if a != addr]
+            oneshot_spec.saved(repo, oneshot={"phone": {**phone, "wifi_addresses": [*saved[-4:], addr]}})
+        return listing(repo, home, [])
+
+
+@router.get("/api/oneshot/spec/{repo}/phone/devices")
+def devices(repo: str) -> dict:
+    """At any stage: a passed round's cleanup can be pending at R3."""
+
+    with available(repo) as home:
+        return listing(repo, home, addresses(oneshot_spec.spec_of(repo)["oneshot"]))
 
 
 @router.post("/api/oneshot/spec/{repo}/phone")
 def pick(repo: str, body: Pick) -> dict:
-    if not SERIAL.fullmatch(body.serial):
-        raise HTTPException(400, "휴대폰의 시리얼이 아니다")
+    if not body.emulator:
+        if not SERIAL.fullmatch(body.serial):
+            raise HTTPException(400, "휴대폰의 시리얼이 아니다")
     with oneshot._lock:
         o = oneshot_spec.spec_of(repo)["oneshot"]
         oneshot_spec.idle(o, STAGE)
-        phone = {**(o.get("phone") or {}), "status": "running", "serial": body.serial, "keep": body.keep, "detail": ""}
+        phone = {**(o.get("phone") or {}), "status": "running", "serial": "emulator" if body.emulator else body.serial,
+                 "keep": False if body.emulator else body.keep, "emulator": body.emulator, "detail": ""}
         with _ending:   # a fresh round: cleared before `working` names it, so a stop from then on holds
             _halts.setdefault(repo, threading.Event()).clear()
             _final.discard(repo)

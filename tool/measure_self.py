@@ -17,7 +17,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
+
+import gpu_job
 
 # Where the shell itself assigns, read on the statement's code alone (`code`: quoted text and comments blanked), so
 # a search for the name (`grep "ONESHOT_MEASURE=" x`), an argument (`echo ONESHOT_MEASURE=1`) or a comment is no
@@ -105,8 +108,6 @@ def canonical(word: str, cwd: str, recorded: dict[str, str], tree: str | None = 
     renders the contract (`oneshot_build.run_as`): a declared tool's recorded path, else a file inside the worktree,
     else what `PATH` finds. Without it, as the shell starts the agent's word: its own path, or `PATH`."""
 
-    import gpu_job
-
     if not re.search(r"[\\/]", word):
         found = {key(n): p for n, p in recorded.items() if p}
         if key(word) in found:
@@ -136,8 +137,6 @@ def assigns(text: str) -> bool:
 def sets(text: str, found: list[list[str]]) -> bool:
     """The call assigns `ONESHOT_MEASURE`, at a place the shell or a setter program assigns it."""
 
-    import gpu_job
-
     if assigns(text):
         return True
     for words in found:
@@ -154,16 +153,12 @@ def sets(text: str, found: list[list[str]]) -> bool:
 def commands(command: str, dialect: str, cwd: str) -> list[list[str]]:
     """Each command's words in `command`, read as `guard` reads a call."""
 
-    import gpu_job
-
     payload = {"tool_name": "PowerShell" if dialect == "ps" else "Bash", "tool_input": {"command": command}, "cwd": cwd}
     return [words for words, _ in gpu_job.programs(payload, "claude")[0]]
 
 
 def same(theirs: list[str], mine: list[str], cwd: str, top: str, recorded: dict[str, str]) -> bool:
     """`mine` (the agent's command) is the contract's measuring command `theirs`."""
-
-    import gpu_job
 
     mine = gpu_job.unwrapped(mine)
     if len(mine) != len(theirs) or not mine:
@@ -196,7 +191,6 @@ def judged(payload: dict, host: str, contract: str | None, top: str, recorded: d
     tool, command, dialect = guard.shell_command(payload, host)
     if tool not in guard.SHELL_TOOLS:
         return ""
-    import gpu_job
 
     text = " ".join(map(str, command)) if isinstance(command, list) else str(command)
     found = gpu_job.programs(payload, host)[0]
@@ -211,6 +205,45 @@ def judged(payload: dict, host: str, contract: str | None, top: str, recorded: d
     return ""
 
 
+def check_sources(payload: dict, host: str, top: Path, policy: dict) -> None:
+    """Check the declared test programs, including focused invocations in a restored checkout."""
+    from main import oneshot_exclusions as rules
+
+    names = policy["names"]
+    programs, dialect = gpu_job.programs(payload, host)
+    if not programs:
+        return
+    runners = {key(gpu_job.name(words[0])) for cmd in policy["runners"]
+               for words in commands(cmd.replace("{report}", SLOT), dialect, str(top)) if words}
+    check_tree = False
+    for args, _ in programs:
+        words = gpu_job.unwrapped(args)
+        if not words:
+            continue
+        program = gpu_job.name(words[0])
+        check_tree |= key(program) in runners
+        if program in gpu_job.INSPECT | {"select-string", "get-content", "write-output", "echo"}:
+            continue
+        text = " ".join(words)
+        if "://" in text or program in {"curl", "wget", "irm", "iwr", "invoke-restmethod", "invoke-webrequest"}:
+            if name := rules.hit(names, text):
+                raise ValueError(f"외부 호출에 ‘{name}’이 남아 있습니다.")
+    if check_tree:
+        rules.check_files(top, names)
+
+
+def source_refusal(payload: dict, host: str, top: Path) -> dict | None:
+    if not (policy := os.environ.get("WIKI_AGENT_SOURCE_EXCLUSIONS")):
+        return None
+    try:
+        check_sources(payload, host, top, json.loads(policy))
+    except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": f"프로젝트 제외 규칙 검사로 실행 중단 — {reason}"}}
+    return None
+
+
 def verdict(payload: dict, host: str = "claude") -> dict | None:
     """In a build session: a refusal for a call that measures; else `None`."""
 
@@ -223,6 +256,8 @@ def verdict(payload: dict, host: str = "claude") -> dict | None:
     if found is None:
         return None
     top, gitdir, _common, main = found
+    if refusal := source_refusal(payload, host, top):
+        return refusal
     evaluations = []
     try:
         plan = json.loads((top / ".wiki/measure.json").read_text(encoding="utf-8"))

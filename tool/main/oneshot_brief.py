@@ -141,7 +141,8 @@ def sent_back(o: dict) -> list[tuple[int, int, dict]]:
 
     screens, critiques = (o.get("front") or {}).get("screens") or [], o.get("critiques") or []
     sent = [(x["round"], 0, f) for x in o.get("looks") or [] for f in x["findings"] if f["severity"] == "high"]
-    sent += [(c.get("look", 0), 1, f) for c in critiques[:-1] for f in c.get("findings") or []]
+    sent += [(c.get("look", 0), 1, f) for c in critiques[:-1] if c.get("wants_fix", True)
+             for f in c.get("findings") or []]
     return [(n, at, {"screen": on_screen(f, screens), "what": f["what"]}) for n, at, f in sorted(sent, key=lambda s: s[:2])]
 
 
@@ -460,12 +461,13 @@ def asked(store: oneshot.Store, snap: dict, mandatory: dict[str, list[str]]) -> 
                                              None, (), "")
         except Exception as exc:
             with oneshot._lock:
-                cost = (getattr(exc, "meta", None) or {}).get("cost_usd")
-                settled(store, charged(store.get().get("spend"), "brief", codex, cost, time.monotonic() - started))
+                meta = getattr(exc, "meta", None) or {}
+                settled(store, charged(store.get().get("spend"), "brief", codex, meta.get("cost_usd"),
+                                       time.monotonic() - started, meta=meta))
             return {"failed": f"요약 턴이 실패했다 — {exc}"}
         with oneshot._lock:
             settled(store, charged(store.get().get("spend"), "brief", codex, meta.get("cost_usd"),
-                                   time.monotonic() - started))
+                                   time.monotonic() - started, meta=meta))
         try:
             return checked(oneshot.block(final, "oneshot-brief"), snap, mandatory, attempt)
         except (ValueError, TypeError, KeyError, AttributeError) as exc:

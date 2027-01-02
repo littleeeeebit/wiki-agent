@@ -179,8 +179,13 @@ def test_a_board_an_earlier_version_held_is_the_owners_to_submit_after_a_restart
     oneshot_spec.recover()
     assert o()["stage"] == "board" and not o().get("stopped") and not o().get("working")
     first = {k: "번역을 켠다" for k in kinds} if len(kinds) > 1 else "번역을 켠다"
+    with patch.object(front, "WEBAPP_BOARD") as submit:
+        front.submit_board("budget", front.Board(frequency={f["id"]: f["class"] for f in features},
+                                                 first_screen=first))
+    assert submit.call_args.args[3] == first
+    submit.return_value.assert_called_once_with()
     started = []
-    with patch.object(oneshot_spec, "start", lambda repo, worker, **k: started.append((worker, k["stage"]))):
+    with patch.object(front, "WEBAPP_BOARD", None), patch.object(oneshot_spec, "start", lambda repo, worker, **k: started.append((worker, k["stage"]))):
         front.submit_board("budget", front.Board(frequency={f["id"]: f["class"] for f in features},
                                                  first_screen=first))
     assert started == [("frontend", "frontend")]

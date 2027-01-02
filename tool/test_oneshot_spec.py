@@ -4,6 +4,7 @@ See `docs/plans/oneshot/3-spec-backend.md`. Model turns (`oneshot.ask`) are
 stand-ins; Git runs in a temporary worktree.
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -13,11 +14,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
 
+import requirement_fidelity as fidelity
 import owner_data
-from main import handoff, oneshot, oneshot_owner_data, oneshot_profile, oneshot_sheet as sheet, oneshot_spec, specs
+from main import handoff, oneshot, oneshot_owner_data, oneshot_profile, oneshot_sheet as sheet, oneshot_spec, oneshot_tell, specs
 from oneshot_fixtures import o
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 
@@ -92,9 +95,153 @@ def budget_world(tmp_path, oneshot_base):
              patch.object(oneshot, "codex_role", lambda role="", store=None: False), \
              patch("main.oneshot_build.begin", lambda repo: None), \
              patch("main.oneshot_confirm.schedule_polish", lambda *a, **k: None), \
+             patch("main.oneshot_proposal_card.schedule_polish", lambda *a, **k: None), \
              patch.object(oneshot_spec, "start", lambda repo, work, *a, **f: oneshot_spec.store(repo).put(
                  **f, working=work, stopped=None)), owner_profile(tmp_path):
             yield tree
+
+
+def test_sheet_accepts_optional_invariants_and_realization_flexible_and_blocks_shrinking():
+    assert "invariants" not in sheet.parsed(DESIGN)["tests"][0]
+    fields = {"invariants": ["  latency <= 80 ms ", "CPU only"], "realization_flexible": [" source file "]}
+    first, second = DESIGN["oneshot-tests"]
+    source = {**DESIGN, "oneshot-tests": [{**first, **fields}, second]}
+    design = sheet.parsed(source)
+    test = design["tests"][0]
+    assert test["invariants"] == ["latency <= 80 ms", "CPU only"]
+    assert test["realization_flexible"] == ["source file"]
+    for key, limit in (("invariants", 10), ("realization_flexible", 8)):
+        for invalid in (None, "", [], [" "], ["x" * 201], ["x"] * (limit + 1), [0]):
+            with pytest.raises(ValueError, match=key):
+                sheet.parsed({**source, "oneshot-tests": [{**first, key: invalid}, second]})
+    o = {"design": design, "tell_pending": [{"auto_approved": True, "text": "T1 remove latency <= 80 ms"}]}
+    current = {"oneshot": o, "requirements": REQS}
+    changed = {"oneshot-tests": [{**test, "invariants": ["latency <= 200 ms", "CPU only"]}]}
+    for update in (changed, {"oneshot-tests": [first]}, {"oneshot-removed": ["T1"]}):
+        with pytest.raises(fidelity.UnauthorizedRequirementsError) as refusal:
+            oneshot_tell.by_change(current, update, "webapp")
+        assert "latency <= 80 ms" in refusal.value.items[0]["lost_postconditions"]
+    flexible = {"oneshot-tests": [{**test, "realization_flexible": ["new model revision"]}]}
+    assert oneshot_tell.by_change(current, flexible, "webapp")["oneshot-tests"][0]["invariants"] == test["invariants"]
+    o["confirmed_req_edits"] = ["T1"]
+    assert oneshot_tell.by_change(current, changed, "webapp")["oneshot-tests"][0] == changed["oneshot-tests"][0]
+
+
+def test_view_projects_lanes_without_changing_the_record_or_r2_mocks(world):
+    lane = {"id": "S1", "title": "첫 조각", "walking_skeleton": True, "depends_on": [], "modules": ["accounts"],
+            "requirements": ["R1"], "verify": {"smoke": [], "measure": []}, "tests": ["test_total"],
+            "contract": ["total.py"], "status": "merged", "stage": "review", "working": None, "stopped": None,
+            "superseded_by": "S2", "resume_slice": "S2", "slice": "S1", "revision": 3,
+            "pr": {"number": 12, "url": "https://example.test/12"}, "review": {"verdict": "approve"}}
+    history = [{"details": "large" * 5000}]
+    raw = {**lane, "measures": history, "pins": history, "told": history, "pr": {**lane["pr"], "log": history},
+           "review": {**lane["review"], "findings": history}}
+    front = {"ui_improve": {"run_id": "abc"}, "screens": [], "mocks": {"S1": "<html>내용</html>"},
+             "tokens": {"palettes": [{"id": "C1"}]}}
+    oneshot_spec.saved("budget", oneshot={"slices": [raw], "fixes": [{**raw, "id": "F1"}],
+                                          "stage": "critique", "measures": history, "front": front})
+    path = specs.file_of("budget", oneshot.BRANCH)
+    before = path.read_bytes()
+    spec = oneshot_spec.raw("budget")
+    projected = oneshot_spec._view(spec)["oneshot"]
+    assert projected["slices"] == [lane] and projected["fixes"] == [{**lane, "id": "F1"}]
+    assert "measures" not in projected and projected["front"] == {"tokens": front["tokens"]}
+    assert spec == json.loads(before) and path.read_bytes() == before
+    r2 = {**spec, "oneshot": {**spec["oneshot"], "stage": "r2"}}
+    assert oneshot_spec._view(r2)["oneshot"]["front"] == front
+
+
+def test_spec_get_only_sends_a_new_body_when_the_projected_view_changes(world):
+    app = FastAPI()
+    app.include_router(oneshot_spec.router)
+    url = "/api/oneshot/spec/budget"
+    path = specs.file_of("budget", oneshot.BRANCH)
+    before = path.read_bytes()
+    with TestClient(app) as client:
+        first = client.get(url)
+        assert first.status_code == 200 and first.json() == oneshot_spec.status("budget")
+        tag = first.headers["etag"]
+        assert tag == f'"{hashlib.sha256(first.content).hexdigest()[:24]}"'
+        assert first.headers["cache-control"] == "no-cache"
+        headers = {"If-None-Match": tag}
+        same = client.get(url, headers=headers)
+        assert same.status_code == 304 and same.content == b""
+        assert same.headers["etag"] == tag and same.headers["cache-control"] == "no-cache"
+        assert path.read_bytes() == before
+        oneshot_spec.saved("budget", oneshot={"sentence": "지출을 기록한다"})
+        changed = client.get(url, headers=headers)
+        assert changed.status_code == 200 and changed.headers["etag"] != tag
+        assert changed.json()["oneshot"]["sentence"] == "지출을 기록한다"
+
+
+def test_heartbeat_does_not_invalidate_the_spec_etag_but_new_work_does(world):
+    app = FastAPI()
+    app.include_router(oneshot_spec.router)
+    url = "/api/oneshot/spec/budget"
+    turn = {"role": "build-front", "turn": "turn-1", "sent": 1, "doing": "gate"}
+    oneshot_spec.saved("budget", oneshot={"stage": "build-front", "working": "build-front",
+                                         "inflight": {**turn, "seen": 2}})
+    with TestClient(app) as client:
+        first = client.get(url)
+        assert first.status_code == 200 and first.json()["oneshot"]["inflight"] == turn
+        headers = {"If-None-Match": first.headers["etag"]}
+        oneshot_spec.saved("budget", oneshot={"inflight": {**turn, "seen": 32}})
+        same = client.get(url, headers=headers)
+        assert same.status_code == 304 and same.content == b"" and same.headers["etag"] == first.headers["etag"]
+        assert oneshot_spec.status("budget")["oneshot"]["inflight"] == turn
+        assert o()["inflight"] == {**turn, "seen": 32}
+        oneshot_spec.saved("budget", oneshot={"inflight": {**turn, "seen": 33, "doing": "capture"}})
+        changed = client.get(url, headers=headers)
+        assert changed.status_code == 200 and changed.headers["etag"] != first.headers["etag"]
+        assert changed.json()["oneshot"]["inflight"]["doing"] == "capture" and o()["inflight"]["seen"] == 33
+
+
+def screen_history(world):
+    at_r1(world)
+    record = oneshot_spec.raw("budget")
+    design = record["oneshot"]["design"]
+    design["api"][0]["does"] = "a" * 49000
+    design["outside"] = [{"id": "X1", "target": "reports", "does": "send", "failure": "retry", "needs": []}]
+    record["oneshot"].update(stage="build-front", working="build-front", built_head="a" * 40,
+                             told=[{"text": "x" * 130000}], retold=[{"text": "kept", "ts": 1}],
+                             front={"ui_improve": {"run_id": "abc", "artifacts": ["x" * 116000]},
+                                    "tokens": {"palettes": [{"id": "C1"}], "spacing": [8]}},
+                             measures=[{"n": 1, "status": "passed", "report": "x" * 370000,
+                                        "comment_error": "posting failed"}])
+    specs.save(record)
+    return oneshot_spec.raw("budget")
+
+
+def test_build_front_screen_summary_preserves_the_last_comment_error_and_owner_history(world):
+    record = screen_history(world)
+    path = specs.file_of("budget", oneshot.BRANCH)
+    disk = path.read_bytes()
+    with patch.object(sheet, "sheet", side_effect=AssertionError("R1 sheet during build")):
+        result = oneshot_spec._view(record)
+    projected = result["oneshot"]
+    assert "told" not in projected and projected["retold"] == [{"text": "kept", "ts": 1}]
+    assert projected["front"] == {"tokens": {"palettes": [{"id": "C1"}]}}
+    assert projected["design"] == {"outside": record["oneshot"]["design"]["outside"]}
+    assert not {"sheet", "items", "brief"}.intersection(result)
+    assert result["measure"]["runs"] == [{"comment_error": "posting failed"}]
+    assert len(json.dumps(result, ensure_ascii=False).encode()) < len(disk) // 10
+    assert record == json.loads(disk) and path.read_bytes() == disk
+    record["oneshot"]["measures"].append({"n": 2, "status": "passed"})
+    assert oneshot_spec._view(record)["measure"]["runs"] == []
+
+
+def test_a_late_secret_still_has_the_r1_source_without_the_sheet(world):
+    at_r1(world)
+    record = oneshot_spec.raw("budget")
+    record["oneshot"]["design"]["outside"] = [
+        {"id": "X1", "target": "reports", "does": "send", "failure": "retry", "depends_on": ["R1"],
+         "needs": [{"id": "N1", "kind": "secret", "what": "인증 키", "env": "ONESHOT_VIEW_TEST_KEY"}]}]
+    approval = oneshot_spec.view(record)
+    assert approval["sheet"] and approval["items"]
+    record["oneshot"]["stage"] = "build-front"
+    later = oneshot_spec.view(record)
+    assert "sheet" not in later and "items" not in later
+    assert later["brief"] == {"source": approval["brief"]["source"]}
 
 
 def replies(*texts):
@@ -319,8 +466,40 @@ def test_later_turns_are_told_the_stack_and_the_r1_sheet_shows_it_read_only(worl
     told = json.loads(oneshot_profile.environment(o()))
     assert told["stack"]["backend"] == "FastAPI (Python, uv)" and "backend" not in {k for k in told if k != "stack"}
     shown = sheet.sheet(specs.load("budget", oneshot.BRANCH))
-    assert "## 스택" in shown and "| 데이터 저장 | SQLite |" in shown and "(저장소: SQLite)" in shown
+    assert "## 스택" in shown and "| 데이터 저장 | SQLite |" in shown and "(초기 저장소: SQLite)" in shown
     assert shown.index("## 스택") < shown.index("## 에이전트가 정한 가정")
+
+
+def test_initial_choice_alongside_revised_requirement_and_short_ui_repair():
+    from datetime import date
+
+    from main import oneshot_build, oneshot_ui_text
+
+    run = dict(profile=PROFILE, sentence="지출 기록", intent={"restated": "지출 기록"}, design=sheet.parsed(DESIGN),
+               stack=[dict(STACK[0], choice="기존 도구, 입력 순으로 정렬")], front={"ui_improve": True})
+    revised = dict(REQS[1], text="금액 순으로 정렬한다")
+    spec = dict(repo="budget", oneshot=run, requirements=[REQS[0], revised])
+    shown, worker = sheet.sheet(spec), oneshot_spec.design_text(spec)
+    design = oneshot_tell.rewrite_system(["webapp"], {"stage": "build"})
+    assert date.today().isoformat() in design and "assumptions.why/rejected" in design
+    assert "읽기 전용" in shown and "read-only initial selection" in worker
+    for text in (shown, worker):
+        assert "입력 순으로 정렬" in text and revised["text"] in text
+    repair = oneshot_build.scoped_turn("build-front", run, "Repair sorting.")
+    assert repair.startswith(oneshot_ui_text.SCREEN_SCOPE + oneshot_ui_text.MOCK_SCOPE)
+    assert repair.count(oneshot.BUILD_METHOD) == 1 and repair.endswith("Repair sorting.")
+
+
+def test_a_later_explicit_exclusion_only_retires_the_excluded_owner_term(world):
+    terms = [*GLOSSARY, {"term": "옛서비스", "meaning": "이전 연동"}]
+    oneshot_spec.saved("budget", oneshot={"glossary": terms, "sentence": "옛서비스에 지출을 기록",
+                                           "source_exclusions": [{"terms": ["옛서비스"]}]})
+    spec = oneshot_spec.spec_of("budget")
+    for proposed in (terms, GLOSSARY):
+        _, actual = oneshot_spec.kept(spec, {"requirements": REQS, "glossary": proposed}, "S2")
+        assert actual == GLOSSARY
+    with pytest.raises(ValueError, match="지출"):
+        oneshot_spec.kept(spec, {"requirements": REQS, "glossary": terms[1:]}, "S2")
 
 
 def test_a_term_the_owner_used_cannot_be_renamed_and_four_questions_are_refused(world):
@@ -504,6 +683,22 @@ def test_clean_korean_passes_the_translationese_check():
 
 
 # -- S3 turn and the sheet ---------------------------------------------------------------
+
+def test_design_web_access_does_not_follow_role_into_contract_classification(world):
+    oneshot_spec.saved("budget", requirements=REQS, oneshot={"glossary": GLOSSARY, "stage": "design"})
+    grants = []
+    replies = iter((answer(), fenced("oneshot-execution", {"T1": "review"})))
+
+    def ask(store, role, system, text, where, images, tools=oneshot.TOOLS):
+        grants.append((role, tools))
+        return next(replies), {}, False
+
+    with patch.object(oneshot, "ask", ask), patch.object(oneshot_spec, "briefed"):
+        oneshot_spec.design("budget")
+        oneshot.turned(oneshot_spec.store("budget"), "design", "Classify contracts", "T1",
+                       "oneshot-execution", lambda value: value)
+    assert grants == [("design", "Read,Glob,Grep,WebSearch,WebFetch"), ("design", "Read,Glob,Grep")]
+
 
 def test_the_design_turn_is_asked_once_and_translationese_is_shown_as_warnings(world):
     oneshot_spec.saved("budget", requirements=REQS, oneshot={"glossary": GLOSSARY, "stage": "design"})

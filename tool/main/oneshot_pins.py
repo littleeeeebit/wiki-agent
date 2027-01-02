@@ -6,14 +6,158 @@ live on `main` and run as ordinary regression checks there (`regression`), so a 
 of the slice being built — that route is the cross-slice one.
 """
 
+import re
 import subprocess
 import time
+from functools import cache
 from pathlib import Path
 
 from common import errorlog
 
 from . import oneshot_slice, refactor_run, specs
 from .oneshot_profile import turn_stage
+
+MANIFEST = "setup-manifest.json"
+
+
+def retirement(o):
+    s = oneshot_slice.current({"oneshot": o})
+    if s and s in (o.get("slices") or []) and not s.get("revision") and not s.get("resume_slice"):
+        for action in reversed(o.get("told") or []):
+            pin = action.get("inherited_pin") or {}
+            if (pin.get("retire_sha256") and pin.get("path") == MANIFEST and pin.get("slice") == s["id"]
+                    and pin.get("run") and pin["run"] == o.get("run") and pin.get("tests_head")
+                    and (MANIFEST in (s.get("contract") or []) or pin["tests_head"] != s.get("tests_head"))):
+                return pin
+    return None
+
+
+def exact_file(path, pin, *, anchors=()):
+    from .oneshot_chapter_engine import safe_file
+    name = pin["path"]
+    if not safe_file(path, name):
+        return False
+    entry = f"{pin['mode']} blob {pin['after']}\t{name}\0"
+    checks = [(["ls-tree", "-z", ref], entry) for ref in dict.fromkeys((*anchors, "HEAD"))]
+    checks.extend([(["hash-object"], pin["after"]), (["status", "--porcelain"], "")])
+    for args, expected in checks:
+        done = specs.sh(["git", "--literal-pathspecs", *args, "--", name], path)
+        if done.returncode or done.stdout.rstrip("\r\n") != expected:
+            return False
+    return True
+
+
+def retirement_problem(path, o, pin):
+    s = oneshot_slice.current({"oneshot": o})
+    design, tests = o.get("design_head") or "", s.get("tests_head") or ""
+    problem = f"승인한 모델 제거의 기준 또는 파일이 달라졌습니다 — {MANIFEST}"
+    if pin["base"] != s.get("slice_base") or not all(
+            re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", ref) for ref in (design, tests)):
+        return problem
+    def ancestor(before, after):
+        return not specs.sh(["git", "merge-base", "--is-ancestor", before, after], path).returncode
+
+    # The original anchors predate the removal. Every replacement must carry it on the current history.
+    anchors = {ref for ref, original in ((design, pin["design_head"]), (tests, pin["tests_head"])) if ref != original}
+    for anchor in anchors or ("HEAD",):
+        if (anchor == pin["candidate"] or not ancestor(pin["candidate"], anchor)
+                or (anchor != "HEAD" and not ancestor(anchor, "HEAD"))):
+            return problem
+    if not exact_file(path, pin, anchors=anchors):
+        return problem
+    return ""
+
+
+def retained_contract(o):
+    """Carry a validated retirement omitted by an older tests handoff into the normal build save."""
+    _, names = pinning(o)
+    if MANIFEST not in names and retirement(o):
+        return {"contract": [*names, MANIFEST]}
+    return {}
+
+
+def _norm_path(p: str) -> str:
+    return str(p or "").replace("\\", "/").lstrip("./")
+
+
+def _case_matches_file(case_file: str, contract_path: str, runner_root: str) -> bool:
+    cf = _norm_path(case_file)
+    cp = _norm_path(contract_path)
+    if not cf or not cp:
+        return False
+    if cf == cp:
+        return True
+    root = _norm_path(runner_root).rstrip("/")
+    if root and f"{root}/{cf}" == cp:
+        return True
+    return cp.endswith("/" + cf)
+
+
+def review_cited_unit_tests(o: dict, *, active_only: bool = False) -> set[str]:
+    """Non-planned unit tests in `contract` explicitly cited by blocking independent review findings.
+
+    When `active_only` is True, inspects only the currently active review-fix findings (for build prompts).
+    Otherwise scans all blocking refusals in this slice's `reviews` so a review-approved update stays valid
+    across preliminary approval -> `verify_head` full-gate verification and subsequent repair rounds.
+    Never unlocks `runner_config`, files owning planned `cases`, or contracts belonging to merged slices.
+    """
+    reviews = o.get("reviews") or []
+    findings: list[dict] = []
+    if active_only:
+        if o.get("fix") != "review":
+            return set()
+        if (pending := o.get("pending_review_findings") or {}) and pending.get("head") and pending.get("indices"):
+            ref = next((r for r in reversed(reviews) if r.get("verdict") == "refuse" and r.get("head") == pending["head"]), None)
+            if ref:
+                raw = ref.get("findings") or []
+                findings = [raw[i] for i in pending["indices"] if 0 <= i < len(raw)]
+        else:
+            target = o.get("review_head") or o.get("built_head")
+            ref = next((r for r in reversed(reviews) if r.get("verdict") == "refuse" and r.get("head") == target), None)
+            if ref:
+                findings = [f for f in (ref.get("findings") or []) if f.get("severity") in ("P0", "P1")]
+    else:
+        for ref in reviews:
+            if ref.get("verdict") != "refuse":
+                continue
+            findings.extend(f for f in (ref.get("findings") or []) if f.get("severity") in ("P0", "P1"))
+    if not findings:
+        return set()
+    _, names = pinning(o)
+    if not names:
+        return set()
+    s = oneshot_slice.current({"oneshot": o}) or o
+    config = {_norm_path(p) for p in (s.get("runner_config") or o.get("runner_config") or [])}
+    cases = s.get("cases") or o.get("cases") or []
+    root = str(s.get("runner_root") or o.get("runner_root") or "")
+    merged_contracts = {
+        _norm_path(p)
+        for row in (o.get("slices") or [])
+        if row.get("stage") == "merged" or (row.get("merge") or {}).get("commit")
+        for p in (row.get("contract") or [])
+    }
+    text = "\n".join(
+        str(f.get(k) or "")
+        for f in findings
+        for k in ("location", "reason", "evidence", "repro")
+    )
+    if not text.strip():
+        return set()
+    base_counts: dict[str, int] = {}
+    for p in names:
+        b = Path(_norm_path(p)).name
+        base_counts[b] = base_counts.get(b, 0) + 1
+    unlocked: set[str] = set()
+    for p in names:
+        norm = _norm_path(p)
+        if norm in config or norm in merged_contracts:
+            continue
+        if any(_case_matches_file(str(c[2]), norm, root) for c in cases if len(c) > 2 and c[2]):
+            continue
+        base = Path(norm).name
+        if norm in text or (base_counts.get(base) == 1 and re.search(rf"(?<![\w/\\.-]){re.escape(base)}(?![\w.-])", text)):
+            unlocked.add(p)
+    return unlocked
 
 
 def pinning(o: dict) -> tuple[str, list[str]]:
@@ -30,7 +174,14 @@ def regression(spec: dict) -> list[list[str]]:
     """The pinned cases of every slice already merged to `main`, as `[classname, name, file]`: the ordinary
     regression checks a later slice's run reports and passes, never pins it may not touch."""
 
-    return oneshot_slice._union_cases(oneshot_slice.merged_parts(spec))
+    pins = oneshot_slice._union_cases(oneshot_slice.merged_parts(spec))
+    current = oneshot_slice.current(spec)
+    if revision := current.get("revision"):
+        # Only an explicitly replaced test name with the same ID gets a new identity. Check all others verbatim.
+        names = {test["id"]: test["test_name"] for test in spec["oneshot"]["design"]["tests"]}
+        changed = [name for tid, name in revision["tests"].items() if tid in names and names[tid] != name]
+        return [pin for pin in pins if not any(oneshot_slice.named(name, pin[1]) for name in changed)]
+    return pins
 
 
 def _ancestry_error(base: str, path: Path, cmd: list[str], done: subprocess.CompletedProcess) -> str:
@@ -51,6 +202,12 @@ def differences(path: Path, o: dict):
     if done.returncode:
         yield "", "", "", _ancestry_error(base, path, cmd, done)
         return
+    if pin := retirement(o):
+        if why := retirement_problem(path, o, pin):
+            yield MANIFEST, pin["after"], "", why
+            return
+        if MANIFEST in names:
+            names.remove(MANIFEST)
     # Compare in one batch on the usual clean turn; use individual reads for errors and long Windows commands.
     before_ids, after_ids = [], []
     if names and sum(len(base) + len(n) + 5 for n in names) < 12000:
@@ -59,6 +216,7 @@ def differences(path: Path, o: dict):
         if not old.returncode and not now.returncode:
             before_ids, after_ids = old.stdout.splitlines(), now.stdout.splitlines()
     batch = len(before_ids) == len(after_ids) == len(names)
+    unlocked = review_cited_unit_tests(o)
     for i, name in enumerate(names):
         if batch and before_ids[i] == after_ids[i]:
             continue
@@ -66,6 +224,8 @@ def differences(path: Path, o: dict):
             new = (path / name).read_bytes()
         except OSError:
             yield name, "", "", f"계약 테스트 `{name}` 가 없다 — 새 테스트는 새 파일에 쓴다"
+            continue
+        if name in unlocked:
             continue
         if batch:
             before, after = before_ids[i], after_ids[i]
@@ -90,11 +250,18 @@ def pinned(path: Path, o: dict) -> str:
 
 
 def screen_differences(path: Path, spec: dict):
-    """The screen lane's pins: each merged slice's contract files compared against the squash commit on `main`
-    that carries them (`screen.pins`), never its pre-squash `tests_head`. Empty for a run without pins."""
+    """Check the worktree against synced main if it includes the pinned squash commit, otherwise the pin."""
 
-    pins = ((spec.get("oneshot") or {}).get("screen") or {}).get("pins") or []
-    for pin in pins:
+    scr = (spec.get("oneshot") or {}).get("screen") or {}
+    synced = str(scr.get("synced") or scr.get("base") or "")
+
+    @cache
+    def synced_after(commit: str) -> bool:
+        if not synced or synced == commit:
+            return False
+        return specs.sh(["git", "merge-base", "--is-ancestor", commit, synced], path).returncode == 0
+
+    for pin in scr.get("pins") or []:
         commit = str(pin.get("commit") or "")
         for name in pin.get("contract") or []:
             if not commit:
@@ -113,6 +280,11 @@ def screen_differences(path: Path, spec: dict):
             if now.returncode:
                 yield name, "", "", f"계약 테스트 `{name}` 의 내용을 확인할 수 없다"
                 continue
+            # Choose the baseline before comparing so reverting a newer contract to the old pin is caught too.
+            if synced_after(commit):
+                current = specs.sh(["git", "rev-parse", "--verify", f"{synced}:{name}"], path)
+                if not current.returncode:
+                    old = current
             if old.stdout.strip() == now.stdout.strip():
                 continue
             blob = subprocess.run(["git", "cat-file", "blob", old.stdout.strip()], cwd=path, capture_output=True)

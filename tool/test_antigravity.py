@@ -2096,3 +2096,18 @@ def test_native_mcp_accepts_null_but_not_other_non_object_args(tmp_path, args):
         call["toolCall"]["args"] = args
         result = antigravity.decision(call, policy.data)
         assert result["decision"] == ("allow" if args is None else "deny")
+
+
+def test_managed_execute_envelope_does_not_duplicate_executor_events_or_hide_failures():
+    from agent.chat_antigravity import _agy_update_events
+
+    event = {"sessionUpdate": "tool_call", "kind": "execute", "title": "repo_read"}
+    assert not _agy_update_events(event, "", managed=True)[1]
+    assert _agy_update_events(event, "")[1][0].meta["tool"] == "execute"
+    read = {**event, "kind": "other", "title": "MCP Tool repo_read"}
+    assert not _agy_update_events(read, "", managed=True)[1]
+    assert _agy_update_events({**read, "title": "MCP Tool other"}, "", managed=True)[1]
+    assert not _agy_update_events({**read, "title": "MCP Tool other"}, "", managed=True, count_tools=False)[1]
+    failed = {**event, "sessionUpdate": "tool_call_update", "status": "failed"}
+    assert _agy_update_events(failed, "", managed=True)[1][0].meta["error"]
+    assert _agy_update_events(failed, "", managed=True, count_tools=False)[1][0].meta["error"]

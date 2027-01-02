@@ -165,10 +165,23 @@ def adopted_mockups(repo: Path, run: dict, item: dict) -> list[str]:
     report = item.get("consistency") or {}
     eligible = [s["name"] for s in screens if ui_consistency.shared_shell(s)] or [s["name"] for s in screens]
     anchor = report.get("anchor") if report.get("anchor") in eligible else eligible[0]
-    html = (item.get("mockups") or {}).get(anchor) or views[anchor]["mockup"]
-    contract = ui_consistency.extract_system_contract(Path(html).read_text(encoding="utf-8"))
+
+    def extract(name):
+        html = (item.get("mockups") or {}).get(name) or views[name]["mockup"]
+        return ui_consistency.extract_system_contract(Path(html).read_text(encoding="utf-8"))
+
+    contract = dict(extract(anchor), anchor=anchor, consistency=report)
+    kinds = dict.fromkeys(s["oneshot_kind"] for s in screens if s.get("oneshot_kind"))
+    if len(kinds) > 1:
+        contract["kind_contracts"] = {}
+        for kind in kinds:
+            own = [s for s in screens if s.get("oneshot_kind") == kind]
+            pool = [s for s in own if ui_consistency.shared_shell(s)] or own
+            key = next((s for s in pool if s["name"] == anchor), None) or next(
+                (s for s in pool if s.get("primary")), pool[0])
+            contract["kind_contracts"][kind] = extract(key["name"])
     system = folder / "design-system.json"
-    system.write_text(json.dumps(dict(contract, anchor=anchor, consistency=report), ensure_ascii=False, indent=2), encoding="utf-8")
+    system.write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
     return [*out, str(system)]
 
 

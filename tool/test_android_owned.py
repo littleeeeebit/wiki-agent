@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 import android_owned as owned
+import android_phone
 import native_process
 
 DEFAULT_SERVER, USER_EMULATOR = 50, 51
@@ -209,6 +210,35 @@ def test_a_boot_runs_its_own_closed_server_and_emulator_and_cleans_exactly_them(
     # Only start-server names the owned port; every other client reaches the server through a relay.
     assert all(a[1:] == ["version"] or int(a[2]) in world.relays for a in world.argvs
                if a[0] == str(world.adb) and "start-server" not in a)
+
+
+def test_an_emulator_ignores_phone_discovery_and_home_even_in_a_record(world, monkeypatch):
+    monkeypatch.setenv("ANDROID_USER_HOME", "inherited")
+    extra = {**android_phone.PHONE_ENV, "ANDROID_USER_HOME": "phone"}
+    with owned.owning(world.folder, world.tools) as record:
+        record["adb_env"] = extra
+        owned.serve(world.folder, record, extra)
+        owned.call(world.folder, ["devices"], device=False)
+        for env in (world.envs["start-server"], world.options["env"]):
+            assert all(env[k] == v for k, v in owned.ISOLATED.items())
+            assert "ANDROID_USER_HOME" not in env and "ADB_MDNS_OPENSCREEN" not in env
+
+
+def test_phone_server_and_relay_clients_reuse_only_their_pairing_home(world, tmp_path):
+    home = tmp_path / "phone-adb-home"
+    key = home / ".android" / "adbkey"
+    for n in range(2):
+        folder = tmp_path / f"phone-{n}"
+        folder.mkdir()
+        with android_phone.serve(folder, world.tools["adb"], keys_dir=home):
+            assert owned.load(folder)["server"]["port"] != 5037
+            android_phone.connect(folder, "phone.local:43210")
+            for env in (world.envs["start-server"], world.options["env"]):
+                assert env["ANDROID_USER_HOME"] == str(home) and env["ADB_EMU"] == "0"
+                assert all(env[k] == v for k, v in android_phone.PHONE_ENV.items())
+            if not n:
+                key.write_bytes(b"paired")
+            assert key.read_bytes() == b"paired"
 
 
 def test_a_console_port_with_any_listener_is_skipped(world):

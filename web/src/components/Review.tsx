@@ -24,6 +24,7 @@ type Props = { spec: Spec | null; onChanged: () => void; on: boolean; progressOn
   repo: string }
 
 const INHERIT = { model: '', effort: '' }
+const NOOP_ANSWER = () => {}
 
 function jobLabel(status: string, conclusion?: string) {
   if (conclusion === 'success') return '통과'
@@ -323,7 +324,8 @@ function ReviewBody({ spec, onChanged, on, progressOn = on, onPeek, choice, sett
 
       {turns.length > 0 && <section aria-label="리뷰 진행상황" className="mt-4 space-y-4 border-t border-border pt-3">
         <div className="font-heading text-sm font-semibold text-muted-foreground">독립 리뷰 진행상황</div>
-        {turns.map((turn) => <Reply key={turn.key} turn={turn} review={api.reviewSource(spec.repo, spec.id, turn.text)} on={on} progressOn={progressOn} onPeek={onPeek} onAnswer={() => {}} />)}
+        {turns.map((turn) => <Reply key={turn.key} turn={turn} reviewRepo={spec.repo} reviewTask={spec.id}
+          on={on} progressOn={progressOn} onPeek={onPeek} onAnswer={NOOP_ANSWER} />)}
       </section>}
 
       {/^PR #\d+$/.test(spec.state) && spec.fault && (

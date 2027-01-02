@@ -22,9 +22,19 @@ build, or shutting down the server retires the session.
 Without an embedded `ONESHOT_DEV_LOCK_HASH`, development opens directly
 without a PIN. Mount and wire visible DOM controls for `dev-ui:stages`,
 `dev-ui:artifacts` and `dev-ui:feedback` on the local web route or embedded
-desktop screen. Only after those controls work may the desktop product
-report `dev_ui.ready=true` and `dev_ui.skeleton` with all three keys true
-in `oneshot-state.json`.
+desktop screen. The launch plan controls how the host starts the product.
+The declared `dev_ui.mode` controls how it verifies the workbench.
+
+- `serve` uses `route`. An `app` exposing a local HTTP workbench can also use
+  `route`. Resolve the local path against the declared health origin for
+  both automatic checks and manual inspection. Preserve the PC program's
+  process, setup and `ready`/`tasks` checks. A PC route must return 404
+  in auto, show the three visible markers in dev, and show `dev-ui:lock`
+  without the workbench in a separate dev launch with a disposable verifier.
+  The host never supplies the owner's release credentials during these checks.
+- An `app` mounting its own screen declares `embedded`. Only after those
+  controls work may it report `dev_ui.ready=true` and `dev_ui.skeleton`
+  with all three keys true in `oneshot-state.json`.
 
 Full measurements (`measure.command`) may emit `chapters.json` and real
 `stages/<id>/intermediate/` files as each stage finishes. Both are required

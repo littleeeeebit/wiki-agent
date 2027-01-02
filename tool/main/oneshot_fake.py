@@ -23,8 +23,9 @@ def canon(path: str) -> str:
     return posixpath.normpath(str(path or "").strip().replace("\\", "/"))
 
 
-def _resolve_in_root(root: Path, file: str) -> Path | None:
-    if not (isinstance(file, str) and file):
+def faked_file(root: Path, file: str) -> Path | None:
+    """Only a regular checkout file. A line/stream suffix can pass is_file on Windows."""
+    if not (isinstance(file, str) and file) or ":" in os.path.splitdrive(file)[1]:
         return None
     if not Path(os.path.normpath(root / file)).is_relative_to(os.path.normpath(root)):
         return None
@@ -38,7 +39,7 @@ def _resolve_in_root(root: Path, file: str) -> Path | None:
 def _same_in_checkout(root: Path, target: Path, candidates: list[str]) -> bool:
     for cand in candidates:
         try:
-            resolved = _resolve_in_root(root, cand)
+            resolved = faked_file(root, cand)
             if resolved is not None and os.path.samefile(target, resolved):
                 return True
         except OSError:
@@ -55,7 +56,7 @@ def annotate_fakes(spec: dict, seen: Path, findings: list[dict], cases=None) -> 
     for f in findings:
         if not f.get("fake") or f.get("pinned") or not f.get("file"):
             continue
-        target = _resolve_in_root(seen, f["file"])
+        target = faked_file(seen, f["file"])
         if target is None:
             continue
         if match := _case_at(cases or {}, seen, f["file"]):
@@ -135,7 +136,7 @@ def review_cases(spec: dict, active: list[dict], ctx: dict) -> dict:
 
 
 def _case_at(cases, seen, file):
-    if seen is None or not (target := _resolve_in_root(seen, file)):
+    if seen is None or not (target := faked_file(seen, file)):
         return None
     for path, case in cases.items():
         if _same_in_checkout(seen, target, [path]):
@@ -405,7 +406,9 @@ def tests_prompt(fake_fix: dict) -> str:
         )
     lines.append(
         "Leave application production code and all other pinned contract files unchanged. "
-        "Keep every planned `test_name` exact and end with the `oneshot-runner` block."
+        "Keep every planned `test_name` exact and end with the `oneshot-runner` block. "
+        "Never weaken contract assertions, delete existing checks, or accept UNKNOWN/error fallbacks "
+        "as happy-path passes; if live production fails the contract, keep the assertion strict or report the defect."
     )
     if note := str(fake_fix.get("note") or "").strip():
         lines.append(f"\nOwner guidance:\n{note}")

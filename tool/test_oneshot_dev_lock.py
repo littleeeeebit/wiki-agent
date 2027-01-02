@@ -87,7 +87,8 @@ def test_active_vs_historical(plan_only):  # noqa: F811
 def test_desktop_skeleton(plan_only):  # noqa: F811
     path, plan, _ = plan_only
     state = dict(ready=True, tasks=[], dev_ui=dict(ready=True, skeleton=dict(stages=True, artifacts=True)))
-    plan["app"] = {}
+    plan["app"] = plan.pop("serve")
+    plan["dev_ui"]["mode"] = "embedded"
     halt = SimpleNamespace(data=path)
     file = path / "oneshot-state.json"
     file.write_text(json.dumps(state), encoding="utf8")
@@ -102,7 +103,8 @@ def test_desktop_skeleton_waits_only_while_starting(plan_only, monkeypatch):  # 
     from main import oneshot_serve_check as check
 
     path, plan, _ = plan_only
-    plan["app"] = {}
+    plan["app"] = plan.pop("serve")
+    plan["dev_ui"]["mode"] = "embedded"
     halt = SimpleNamespace(data=path)
     state = dict(ready=True, tasks=[], dev_ui=dict(ready=False))
     file = path / "oneshot-state.json"

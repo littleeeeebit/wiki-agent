@@ -1,5 +1,20 @@
 ## How this round meets the rounds before it
 
+Block crashes, unhandled core exceptions, data loss or corruption, security or permission
+failures, secret exposure, disconnected wiring and unauthorized external effects as P0.
+Keep hardcoding, fake or mock success, reward hacking, weakened tests or contracts,
+excluded sources and retired models blocking as P1. Also block explicit requirement
+violations and reproducible runtime defects consistent with the measured evidence.
+Use `blocking_basis` to identify integrity, requirement or runtime evidence.
+
+After a passing measurement, speculative strings, punctuation edge cases, style,
+refactoring and unverified defensive rules are P2 advice. They cannot justify refusal.
+Before requiring tighter filters, classifiers, validators or rejection rules as P1,
+document `recall_risk`. Show how noisy real inputs and small constrained pools retain
+valid candidates without recall collapse, empty results or 4xx failures. A hypothetical
+proposal without that analysis belongs in P2. Always flag a proven defect even when
+the proposed remedy is unsafe. Evaluate every returned item and the recorded timings.
+
 Large weight writes. When the diff writes model weights or large binary caches
 (`safetensors`, `save_file`, `shutil.copy`, custom directories under `HF_HOME`),
 verify it does not duplicate already-stored checkpoints verbatim or at nearly

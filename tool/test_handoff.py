@@ -76,6 +76,51 @@ def test_oneshot_escalation_carries_measurement_progress_and_an_honest_route(tas
     assert "after_measure" in prompt and "oneshot-input" in prompt and "Never lower quality" in prompt
 
 
+def test_escalation_and_approved_dependency_context_follow_the_active_slice(monkeypatch):
+    from main import oneshot_build, oneshot_spec, oneshot_switch
+
+    head = "abcd1234ef567890"
+    approved = {"head": head, "n": 4, "owner": {"approve": True}, "notes": "private notes"}
+    o = {"stage": "build", "active_slice": "S2", "slices": [
+        {"id": "S1", "status": "merged", "head": head, "measures": [approved]},
+        {"id": "S2", "stage": "build", "depends_on": ["S1", "S3"]},
+        {"id": "S3", "status": "merged", "head": "changed", "measures": [approved]}]}
+    key = ["latency", "timing", head]
+    local = {"slice": "S2", "conflict_key": key, "answer": {"kind": "guidance", "value": {"text": "local answer"}}}
+    foreign = {**local, "slice": "S1", "escalation": {"conflict": "old latency miss"}}
+    spec = {"rev": 1, "worktree": "", "oneshot": o, "escalations": [local, foreign]}
+    monkeypatch.setattr(oneshot_spec, "spec_of", lambda _: spec)
+    store = SimpleNamespace(key="spec:demo")
+    author = handoff.question(spec, ESCALATION)
+    build = oneshot_build.scoped_turn("build", o, "Build", spec)
+    for prompt in (author, build):
+        assert "S1 #4 at abcd1234ef56" in prompt and "S3 #4" not in prompt and "private notes" not in prompt
+    assert "Previous escalation" not in author and "Last escalation" not in oneshot_switch.document(store, include_omm=False)
+    assert handoff.prior_answer(spec["escalations"], {}, key, {}, o, None) is None
+    assert not handoff.current_escalation(o, {"ts": 1})
+    spec["escalations"].append(local)
+    assert handoff.prior_answer(spec["escalations"], {}, key, {}, o, None) is local
+    assert "local answer" in handoff.question(spec, ESCALATION)
+    assert "local answer" in oneshot_switch.document(store, include_omm=False)
+
+
+def test_handoff_carries_only_active_slice_rulings_and_their_checks(task):
+    _, sid = task
+    spec = specs.load("proj", sid)
+    active = {"queue": {"by": "arbiter", "keep": "owner", "note": "Commit after closing the transaction",
+                        "verification": ["Observe a single commit", "No commit on rollback"]},
+              "retry": {"by": "owner", "keep": "review", "note": "Keep retry limit private-value"}}
+    other = {"archive": {"keep": "build", "note": "Unrelated archive decision"}}
+    spec["oneshot"] = {"stage": "build", "active_slice": "S1", "rulings": other,
+                       "slices": [{"id": "S1", "fix": "review", "rulings": active},
+                                  {"id": "S2", "rulings": other}]}
+    prompt = handoff.question(spec, ESCALATION, hide={"private-value": "[N1]"})
+    assert "[자동 중재]" in prompt and "주인이 직접 정함" not in prompt
+    assert "Commit after closing the transaction" in prompt and "No commit on rollback" in prompt
+    assert "[주인 결정]" in prompt and "Keep retry limit [N1]" in prompt
+    assert "Unrelated archive decision" not in prompt and "private-value" not in prompt
+
+
 def test_text_puts_the_task_order_lengths_and_stop_conditions_first(repo):
     (repo / "b.md").write_text("x\n" * 329, encoding="utf-8")
     spec = {"task": {"kind": "fix", "what": "Fix the reader"}, "escalate": ["Own transaction"],
@@ -600,3 +645,111 @@ def test_a_role_that_is_no_word_is_a_validation_error(repo):
 def test_a_card_on_the_cli_default_names_the_model_it_ran_on():
     from main import query
     assert query.author({"model": "", "effort": ""}, {"model": "claude-sonnet-4-6"})["model"] == "claude-sonnet-4-6"
+
+
+def test_approved_draft_gaps_are_work_and_obsolete_decisions_do_not_return(task):
+    path, sid = task
+    spec = specs.load("proj", sid)
+    spec.update(oneshot={"stage": "tests", "revision": {"checkpoint": "old"},
+                         "source_exclusions": [{"terms": ["retired"], "ts": 10}]},
+                escalations=[{"ts": 8, "answer": {"value": "buy large quota"}}])
+    question = handoff.question(spec, ESCALATION)
+    assert "buy large quota" not in question and "retired" in question
+    assert "draft fails" in question and handoff.DEFAULT_ESCALATE[0] not in question
+    assert handoff.DEFAULT_ESCALATE[1] in question
+
+
+def test_nested_author_usage_is_separate_with_no_double_charge_for_elapsed_time(monkeypatch):
+    from main import oneshot_build
+
+    report = {"tool_counts": {}}
+    events = [SimpleNamespace(kind="tool", text="read", meta={"tool": "Read"}),
+              SimpleNamespace(kind="done", text="guidance", meta={"tokens": {"in": 36, "out": 2}})]
+    assert handoff.relay(events, lambda *args: None, "model", None, False, report) == ("guidance", "")
+    monkeypatch.setattr(oneshot_build.time, "time", lambda: 15)
+    run = SimpleNamespace(verify_head="", author_calls=[(True, 4, report)], started_at=5, events=[],
+                          stage="tests", prompt_chars=30, codex=True)
+    spend = oneshot_build.Turn._charge(run, {}, {"meta": {"tokens": {"in": 10, "out": 7}}})["spend"]
+    assert spend["calls"] == 2 and spend["seconds"] == 10
+    assert spend["usage"]["author"]["input"] == 36 and spend["usage"]["author"]["tools"] == 1
+    assert spend["usage"]["tests"]["seconds"] == 6 and spend["usage"]["tests"]["input"] == 10
+
+
+@pytest.mark.parametrize("shutdown", [True, False])
+def test_handoff_distinguishes_restart_from_human_stop(shutdown):
+    from main import runtime, oneshot_spec
+
+    spec = {"id": "task", "repo": "proj", "oneshot": {"stage": "tests"}}
+    with patch.object(runtime.stopping, "is_set", return_value=shutdown), patch.object(specs, "update", return_value=spec), \
+            patch.object(specs, "failed"), patch.object(oneshot_spec, "store") as store:
+        handoff.stopped(spec, Run(), [])
+    reason, detail = store.return_value.stop.call_args.args
+    assert reason == ("restart" if shutdown else "block")
+    assert ("사람이 멈춤" in detail) != shutdown
+
+
+def test_question_inlines_cited_excerpts_and_skips_private_files(task):
+    repo, sid = task
+    spec = specs.load("proj", sid)
+    (repo / "src").mkdir(exist_ok=True)
+    (repo / "src" / "demo.py").write_text("\n".join(f"line_{i} = {i}" for i in range(1, 25)), encoding="utf-8")
+    (repo / ".env").write_text("SECRET=never_show\n", encoding="utf-8")
+    esc = {**ESCALATION, "where": ["src/demo.py:10-14", ".env:1-2", "../outside.txt:1"]}
+    q = handoff.question(spec, esc)
+    assert "### src/demo.py:" in q and "10: line_10 = 10" in q and "14: line_14 = 14" in q
+    assert "SECRET=never_show" not in q and "### .env" not in q and "### ../outside.txt" not in q
+
+
+def test_guidance_keeps_the_measurement_repair_on_its_build_lane(task):
+    from main import oneshot_build, oneshot_spec
+
+    repo, sid = task
+    lane = {"id": "S2", "stage": "measure", "working": "build", "fix": "measure", "worktree": str(repo)}
+    root = specs.update("proj", sid, oneshot={"stage": "measure", "slices": [lane]})
+    spec = oneshot_spec.lane_view(root, "S2")
+    answer = {"text": "Keep the write atomic."}
+    entry = {"ts": 1.0, "rev": spec["rev"], "escalation": ESCALATION}
+    with patch.object(oneshot_build, "send") as send:
+        then = handoff.applied(repo, repo, Run(), spec, [], entry, block("guidance", answer))
+        then()
+    send.assert_called_once()
+    assert send.call_args.args[:2] == ("proj", "build")
+    assert send.call_args.args[2].count(answer["text"]) == 1
+    saved = specs.load("proj", sid)
+    assert saved["oneshot"] == root["oneshot"]
+    assert saved["escalations"] == [{**entry, "answer": {"kind": "guidance", "value": answer}}]
+
+
+def test_oneshot_guidance_during_review_repair_preserves_blocking_findings(task):
+    from main import oneshot_build, oneshot_review
+
+    repo, sid = task
+    spec = specs.load("proj", sid)
+    spec["oneshot"] = {"stage": "build", "fix": "review", "working": "build", "tests_head": "abc",
+                       "contract": [], "gate": "pytest", "reviews": []}
+    specs.save(spec)
+    sent = []
+    guidance_reply = '```guidance\n{"text": "Keep strict grounding."}\n```'
+    run = Run()
+    with patch.object(oneshot_review, "build_turn", return_value="FIX_P1_FINDINGS_HERE"), \
+            patch.object(oneshot_build, "send", side_effect=lambda r, st, txt: sent.append((r, st, txt))):
+        nxt = handoff.applied(repo, repo, run, spec, [], {"ts": 1.0, "rev": spec["rev"], "escalation": ESCALATION},
+                              guidance_reply)
+        assert callable(nxt)
+        nxt()
+    assert len(sent) == 1 and sent[0][1] == "build"
+    assert "Keep strict grounding." in sent[0][2] and "FIX_P1_FINDINGS_HERE" in sent[0][2]
+
+
+def test_prior_answer_ignores_empty_preflight_rejection_guidance():
+    key = ["T32", "fixtures", "head1", "pin1", "design1", 1, {"model": "spec"}]
+    stale = {
+        "ts": 1.0, "conflict_key": key,
+        "answer": {"kind": "guidance", "value": {"text": "Reproduce the failure. Server evidence: {}"}},
+    }
+    valid = {
+        "ts": 2.0, "conflict_key": key, "preflight": {"cases": 1, "failed": []},
+        "answer": {"kind": "guidance", "value": {"text": "Keep the existing test."}},
+    }
+    assert handoff.prior_answer([stale], {"target": "T32", "scope": "fixtures"}, key, {}, {}, SimpleNamespace(STARTED=1)) is None
+    assert handoff.prior_answer([stale, valid], {"target": "T32", "scope": "fixtures"}, key, {}, {}, SimpleNamespace(STARTED=1)) is valid

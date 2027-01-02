@@ -7,6 +7,7 @@ import { Stages, Said, letter, namesOf, type Action, type Candidates, type Item,
 import { ProblemNote, Progress, RatioSeg, RunBar, ShotButton, Spinner, StepBar, Title, card, clock, heading, type Shot, type Step }
   from '@/components/UiKit'
 import { PC, RatioTabs, brokenAt } from '@/components/UiRatio'
+import { Result } from '@/components/UiResult'
 import * as api from '@/lib/api'
 import { useOverlayLabels } from '@/lib/overlay'
 import { PictureRoot } from '@/lib/picture'
@@ -110,22 +111,11 @@ const SOURCE: Record<Finding['source'], string> = { audit: '화면 품질 검사
 export const tierCounts = (findings: { tier: string }[]) =>
   (Object.keys(TIER) as Tier[]).map((tier) => `${TIER[tier].label} ${findings.filter((f) => f.tier === tier).length}`).join(' · ')
 
-/** The `[화면 개선]` focus: who comes here wants to pick screens, see two bold candidates for them, refine one and
- *  apply it. Nothing here edits the project until a candidate is applied. */
-export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs }: {
-  worker: WorkerChoices
-  repo: string; korean: boolean; busy: boolean; options: api.Options | null
-  onOpen?: (sid: string) => void   // opens the adopted candidate's task
-  onSpecs?: () => void   // reads the task list again, once an adoption or a revert has made a task
-}) {
-  const [runs, setRuns] = useState<Run[] | null>(null)
-  const [manual, setWorker] = useState<Choice>()
-  const choice = manual ?? (worker.savedWorker?.model ? worker.savedWorker : worker.startChoice.model ? worker.startChoice : EMPTY)
+function useRun(repo: string, onSpecs?: () => void, id?: string) {
+  const [run, setRun] = useState<Run | null>()
   const [readError, setReadError] = useState('')
   const [fault, setFault] = useState('')
   const [working, setWorking] = useState(false)
-  const [fresh, setFresh] = useState(false)   // the start card asked for over a finished run
-  const [rediscover, setRediscover] = useState(false)
   const [revision, setRevision] = useState(0)
   useEffect(() => {
     let stale = false
@@ -136,15 +126,14 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
         if (stale) return
         if (next?.repo !== repo || !Array.isArray(next.runs))
           throw new Error(`${repo}의 진단 기록을 확인하지 못했습니다.`)
-        const maintenance = next.runs.filter((run) => !run.oneshot)
-        setRuns(maintenance); setReadError('')
-        const top = maintenance[0]
+        const top = next.runs.find(r => id === undefined ? !r.oneshot : r.id === id)
+        setRun(top ?? null); setReadError('')
         if (top?.state === 'running' || MOVING.test(top?.reverting ?? top?.task ?? ''))
           timer = window.setTimeout(read, top?.phase === 'preview' ? 1000 : 3000)
       }).catch((err) => { if (!stale) setReadError(String(err instanceof Error ? err.message : err)) })
     void read()
     return () => { stale = true; window.clearTimeout(timer) }
-  }, [repo, revision])
+  }, [repo, revision, id])
   async function act(path: string, body?: unknown, method = 'POST'): Promise<boolean> {   // true: it went through
     setWorking(true)
     try {
@@ -157,6 +146,50 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
       if (/\/(adopt|revert|feedback)$/.test(path)) onSpecs?.()
     }
   }
+  const notice = <>
+    {fault && <p role="alert" className="whitespace-pre-wrap break-words text-destructive">{fault}</p>}
+    {readError && <div role="alert" className="flex flex-wrap items-center gap-3">
+      <span className="whitespace-pre-wrap break-words text-destructive">{readError}</span>
+      <Btn disabled={working} onClick={() => setRevision(n => n + 1)}>기록 다시 읽기</Btn>
+    </div>}
+    {run === undefined && !readError && <p role="status" className="text-faint">진단 기록을 읽는 중…</p>}
+  </>
+  return { run, notice, working, act }
+}
+
+const selectedScreens = (run: Run) => run.candidates
+  ? namesOf(run.candidates).flatMap(n => run.screens?.filter(s => s.name === n) ?? []) : run.screens ?? []
+
+/** A browser can join the desktop's live result, never launch a project from a URL. */
+export function ResultWindow({ repo, query }: { repo: string; query: URLSearchParams }) {
+  useEffect(() => { api.claim(repo) }, [repo])
+  const { run, notice, working, act } = useRun(repo, undefined, query.get('run') ?? '')
+  const [live] = useLive()
+  const screens = run && selectedScreens(run)
+  const index = Number(query.get('screen'))
+  return <main className="@container h-dvh space-y-4 overflow-auto p-5">
+    <h1 className={heading}>{repo} · 화면 개선</h1>
+    {notice}
+    {run !== undefined && (run?.implementation && run.implementation === query.get('head') && screens?.[index]
+      ? <Result run={run} head={run.implementation} screens={screens} working={working} live={live}
+          onAct={act} t={s => s} initialScreen={index} initialWidth={Number(query.get('width'))} />
+      : <p role="alert">구현 결과가 바뀌었습니다. 앱에서 최신 화면을 열어 주세요.</p>)}
+  </main>
+}
+
+/** The `[화면 개선]` focus: who comes here wants to pick screens, see two bold candidates for them, refine one and
+ *  apply it. Nothing here edits the project until a candidate is applied. */
+export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs }: {
+  worker: WorkerChoices
+  repo: string; korean: boolean; busy: boolean; options: api.Options | null
+  onOpen?: (sid: string) => void   // opens the adopted candidate's task
+  onSpecs?: () => void   // reads the task list again, once an adoption or a revert has made a task
+}) {
+  const { run: latest, notice, working, act } = useRun(repo, onSpecs)
+  const [manual, setWorker] = useState<Choice>()
+  const choice = manual ?? (worker.savedWorker?.model ? worker.savedWorker : worker.startChoice.model ? worker.startChoice : EMPTY)
+  const [fresh, setFresh] = useState(false)   // the start card asked for over a finished run
+  const [rediscover, setRediscover] = useState(false)
   const control = {
     value: { fast: false, ...choice },
     picker: <fieldset className="min-w-0 space-y-2 [&_[role=combobox]]:min-w-32">
@@ -165,20 +198,14 @@ export function UiSurvey({ worker, repo, korean, busy, options, onOpen, onSpecs 
       {!choice.model && <p className="text-wait">구현에 쓸 워커 모델을 먼저 고르세요.</p>}
     </fieldset>,
   }
-  const latest = runs?.[0]
   const open = latest && (latest.state === 'running' || latest.state === 'waiting')
   const starting = !latest || (fresh && !open)
   return <PictureRoot.Provider value={repo}><div className="mb-5 space-y-4">
-    {fault && <p role="alert" className="whitespace-pre-wrap break-words text-destructive">{fault}</p>}
-    {readError && <div role="alert" className="flex flex-wrap items-center gap-3">
-      <span className="whitespace-pre-wrap break-words text-destructive">{readError}</span>
-      <Btn disabled={working} onClick={() => setRevision(n => n + 1)}>기록 다시 읽기</Btn>
-    </div>}
-    {!runs && !readError && <p role="status" className="text-faint">진단 기록을 읽는 중…</p>}
-    {runs && starting && <section aria-label="화면 개선" className="@container diagnosis survey-setup">
+    {notice}
+    {latest !== undefined && starting && <section aria-label="화면 개선" className="@container diagnosis survey-setup">
       <Title text="화면 개선" line={`${repo}의 화면을 캡처해 개선할 곳을 찾습니다. 진단 중에는 파일을 변경하지 않습니다.`} />
       <StepBar at={0} notes={['화면 선택', '개선 목표', '비교·수정', '작업과 PR']} />
-      <UiRoles key={`${repo}:${latest?.id ?? 'none'}`} run={latest} options={options} busy={busy || working} submit="화면 진단 시작"
+      <UiRoles key={`${repo}:${latest?.id ?? 'none'}`} run={latest ?? undefined} options={options} busy={busy || working} submit="화면 진단 시작"
         onCancel={latest ? () => setFresh(false) : undefined}
         onSave={async roles => {
           const saved = await act('/api/ui/runs', { request_id: crypto.randomUUID(), role: roles.main, roles, rediscover })
@@ -255,7 +282,7 @@ function Report({ worker, run, korean, working, onAct, onFresh, onOpen, oneshot,
   const [editing, setEditing] = useState(false)
   const c = run.candidates
   const names = namesOf(c)
-  const chosen = c ? names.flatMap((n) => run.screens?.filter((s) => s.name === n) ?? []) : run.screens ?? []
+  const chosen = selectedScreens(run)
   const findings = chosen.flatMap((s) => s.findings)
   const items = c?.items ?? []
   // The overlay can be a paid translation. Send only the copy used by the current stage.

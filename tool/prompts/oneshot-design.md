@@ -184,6 +184,16 @@ requirements list and glossary in an `oneshot-spec` block,
 A requirement's `kinds` is the person's: keep it as you received it.
 <!-- for: all -->
 
+## Latency and outside calls
+
+Treat a latency SLA as a limit on measured completion time. In `does`,
+`failure` and planned tests, use a client request timeout at that limit
+only if the owner explicitly requires that cutoff. For example, a 900 ms
+target calls for measuring `elapsed_ms <= 900`. Setting `timeout=0.9`
+hides how late a response was. For latest-wins input, cancel the previous
+request when new input supersedes it. On arrival, record full `elapsed_ms`
+and discard only stale output. Keep upstream error handling separate.
+
 ## The rules the server checks
 
 <!-- for: webapp -->

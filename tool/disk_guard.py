@@ -17,6 +17,7 @@ from common import is_junction
 MIN_FREE_BYTES = 20 * 1024**3
 CRITICAL_FREE_BYTES = 10 * 1024**3
 FLOOR_MIN_DROP_BYTES = 256 * 1024**2
+FLOOR_LOCAL_BYTES = 64 * 1024**2
 MAX_LOCAL_AMPLIFICATION_BYTES = 15 * 1024**3
 LARGE_FILE_BYTES = 500 * 1024**2
 NEAR_COPY_MIN_BYTES = 6 * 1024**3
@@ -105,6 +106,7 @@ class DiskWatch:
         self.net_bytes = net_bytes_fn or netcap.download_counter
         self.drive_key = drive_key_fn or _drive_key
         self.free_before: dict[Path, int] = {}
+        self._floor_recheck: dict[Path, tuple[int, int]] = {}
         self.net_before = self._net_token = self._net_last = None
         self._started = False
         self.min_free_bytes, self.critical_free_bytes = min_free_bytes, critical_free_bytes
@@ -192,11 +194,25 @@ class DiskWatch:
         before = self.baseline.get(path)
         return info.st_size - (before[0] if before else self._small.get(path, 0))
 
-    def _largest(self, volume):
-        grown = ((delta, path) for path, info in self._watched(self._roots())
-                 if (delta := self._growth(path, info)) > 0 and self._same_volume(path, volume))
-        top = heapq.nlargest(3, grown)
-        return "".join(f" — {path} (+{_size(delta)})" for delta, path in top)
+    def _floor_growth(self, volume):
+        """Count positive deltas and retain the largest three in the same scan. No readable files means unknown."""
+        roots = self._roots()
+        measured, total, top = False, 0, []
+        try:
+            for path, info in self._watched(roots):
+                delta = self._growth(path, info)
+                if (measured and delta <= 0) or not self._same_volume(path, volume):
+                    continue
+                measured = True
+                if delta > 0:
+                    total += delta
+                    heapq.heappush(top, (delta, path))
+                    if len(top) > 3:
+                        heapq.heappop(top)
+        except OSError:
+            measured = False
+        largest = "".join(f" — {path} (+{_size(delta)})" for delta, path in sorted(top, reverse=True))
+        return total if roots and measured else None, largest
 
     def _nonstandard_changed(self) -> list[tuple[Path, os.stat_result, int]]:
         floor = min(self.orphan_tmp_bytes, max(1, self.max_local_amplification_bytes // 4))
@@ -232,10 +248,23 @@ class DiskWatch:
                 continue
             used = max(0, before - free)
             total += used
-            if free < self.critical_free_bytes or free < self.min_free_bytes and used >= self.floor_min_drop_bytes:
-                kind, why = "disk_floor", f"디스크 여유 공간이 부족하다: {path} — 남음 {_size(free)}, 감소 {_size(used)}"
-                why += self._largest(path)
-                break
+            critical = free < self.critical_free_bytes
+            if not critical:
+                if free >= self.min_free_bytes or used < self.floor_min_drop_bytes:
+                    self._floor_recheck.pop(path, None)
+                    continue
+                # Recheck on recovery too, so subsequent local writes cannot hide behind an earlier low point.
+                if (window := self._floor_recheck.get(path)) and window[0] < free <= window[1] and not self._stop.is_set():
+                    continue
+            local, largest = self._floor_growth(path)
+            limit = min(self.floor_min_drop_bytes, FLOOR_LOCAL_BYTES)
+            if not critical and local is not None and local < limit:
+                # Recheck after the remaining local allowance, without rebasing amplification's starting free space.
+                self._floor_recheck[path] = free - (limit - local), free
+                continue
+            kind, why = "disk_floor", f"디스크 여유 공간이 부족하다: {path} — 남음 {_size(free)}, 감소 {_size(used)}"
+            why += largest
+            break
         if not kind and not self.tripped and complete and self.net_before is not None \
                 and (net := _counter(self.net_bytes())) is not None:
             token, count = net

@@ -322,3 +322,68 @@ split → frontend design → R2 → frontend build → R3 → pull request`, wi
 | 26 | [Merge-as-you-go pipeline PR slices](26-pipeline-pr-slices.md) | R1 sets the backend merge policy. The run shows ordered slice PRs, S5 entry after the walking skeleton, targeted fixes and checkpoint-and-split rescue. | Done — 26a #624, 26b #623, 26c #652, 26d in this change. [Isolated API and Chromium checks](26-pipeline-pr-slices.md#verification-results) passed on 2026-12-21. |
 | 27 | [Pipeline chapters and fault isolation](27-pipeline-chapters-fault-isolation.md) | Locate the first failing stage in each evaluation track, inspect intermediate evidence and save focused examples outside the contract | In progress |
 | 28 | [Developer workbench and upstream diagnosis](28-dev-debug-workbench-and-omm-triage.md) | Inspect live checkpoints, report defects and preserve a PIN-protected workbench in releases | Implemented |
+| 29 | [Invariant-preserving co-evolution for escalation proposals](29-invariant-preserving-co-evolution.md) | Cross-provider invariant arbiter, fail-closed post-repin diff critic, plain-Korean product-tradeoff cards, Outcome vs Realization split and server-verified Proof-Carrying Repin | Implemented |
+| 30 | [Milestone-reset and pause-aware convergence clock](30-convergence-clock-and-pause-exclusions.md) | Monotonic one-time milestone clock resets, round-1 review repair protection, and server-verified pause exclusions during GPU queue waits, GPU jobs, pure tests, runtime locks and provider waits | Implemented |
+| 31 | [Progress-based convergence, autonomous agent handoff and manual resume continuity](31-progress-based-convergence-and-resume-continuity.md) | Remove default wall-clock hard kills, replace flat 3-strike stalls with server-verified progress tracking, route technical convergence stalls to autonomous Research and Design Author tiers before parking on the owner, and preserve masked failure context on manual resume | Implemented |
+| 32 | [Separate latency SLA targets from request-cutoff timeouts](32-sla-targets-vs-request-timeouts.md) | Mechanically reject unrequested SLA-matching request timeouts in design checks, surface production diff timeout advisories to independent review, and align all OneShot prompts around superseding cancellation, staleness checks and full latency measurement | Implemented |
+| 33 | [Latency targets and inactivity guards across workflows](33-repo-wide-sla-timeout-and-activity-hygiene.md) | Check plans and production diffs for SLA cutoffs, share the measurement rule across workflows and renew desktop, preview and UI scan timers on progress | Implemented |
+| 41 | [Finish the repair that interrupted the slice](41-slice-repair-and-measurement.md) | Keep local pin conflicts on the editing branch, carry forward approved measurements and preserve pipeline detail | Implemented |
+| 42 | [Give build and escalation the current call contract](42-inherited-call-guidance.md) | Return permitted inherited call declarations to build using committed evidence | Implemented |
+| 43 | [Let the diff critic see unchanged declarations](43-critic-evidence.md) | Use the candidate plan already available during build | Implemented |
+| 44 | [Show the episode awaiting a decision](44-measured-track.md) | Keep owner attention on the measured subset | Implemented |
+| 45 | [Accept a smoke input before the build needs it](45-build-inputs.md) | Let a stopped build receive its declared inputs | Implemented |
+| 46 | [Keep repair instructions consistent on retry](46-repair-retry.md) | Preserve mandatory diagnosis instructions during a repair | Implemented |
+| 47 | [Judge the outstanding repair against the reviewed candidate](47-critic-repair.md) | Keep the latest repair visible to the preliminary critic | Implemented |
+| 48 | [Select methods against current evidence](48-method-choice.md) | Ground consequential choices in current evidence | Implemented |
+| 49 | [Separate owner requirements from implementation choices](49-stack-context.md) | Carry explicit revisions into design sheets and worker turns | Implemented |
+| 50 | [Avoid paying twice for the same smoke failure](50-method-decisions.md) | Reuse failed stage evidence across corrective messages | Implemented |
+| 51 | [Use published evidence for technology selection](51-published-evidence.md) | Keep comparisons out of local product acceptance | Implemented |
+| 52 | [Carry an explicit inherited test correction through the tests gate](52-inherited-pin-approval.md) | Bind a reviewed correction to exact content and retain the new pin | Implemented |
+| 53 | [Retire an explicitly approved inherited model dependency](53-retire-model.md) | Preserve every remaining dependency and pin | Implemented |
+| 54 | [Distinguish accepted design from implementation edits](54-critic-design-baseline.md) | Keep server-authored design changes out of the builder diff | Implemented |
+| 55 | [Retain a reported stage failure for the next repair](55-stage-failure-evidence.md) | Distinguish a latency violation from a runner timeout | Implemented |
+| 56 | [Keep unrelated feedback out of measurement](56-measurement-scope.md) | Limit measurement repairs to demonstrated misses in a passed metric | Implemented |
+| 57 | [Read the owner's plan for the active slice](57-slice-plans.md) | Scope optional local guidance to one project, run and slice | Implemented |
+| 58 | [Preserve an applied model retirement through a later design edit](58-retirement-after-retell.md) | Keep an unchanged approved dependency set pinned across retells | Implemented |
+| 59 | [Distinguish current work from earlier changes after a retell](59-critic-after-retell.md) | Show the preliminary critic current changes and recent owner conditions first | Implemented |
+| 60 | [Read live task snapshots with shared access](60-state-readers.md) | Release Windows state files before decoding and parsing | Implemented |
+| 61 | [Carry binding decisions into the spec handoff](61-rulings-at-handoff.md) | Give the author the active ruling alongside preflight evidence | Implemented |
+| 62 | [Preserve an approved dependency pin across successive tests](62-retirement-lineage.md) | Keep the validated contract after a runner omits its inherited manifest | Implemented |
+| 63 | [Register additional tests on inherited runtime dependencies](63-inherited-runtime-consumers.md) | Admit only assigned consumers and pin the unchanged dependency definitions | Implemented |
+| 64 | [Supply inherited tools required by assigned tests](64-assigned-test-tools.md) | Reuse tool dependencies without expanding service or secret access | Implemented |
+| 65 | [Provide model paths to merged regression cases](65-regression-runtime-paths.md) | Include the pinned consumers sharing each active runtime tool | Implemented |
+| 66 | [Run a full producer before a cold review consumer](66-gate-inputs.md) | Keep the supplied input private and share prepared output within the run | Implemented |
+| 67 | [Package the tested candidate before startup](67-package-after-full.md) | Run the declared app build after a tests-only full gate | Implemented |
+| 68 | [Reuse the full test report for a subsequent handoff](68-preflight-reuse.md) | Avoid a duplicate preflight without the producer input | Implemented |
+| 69 | [Give the repair worker evidence when desktop startup stalls](69-desktop-timeout.md) | Capture job-scoped progress and wait locations once before cleanup | Implemented |
+| 70 | [Separate test selection from desktop packaging](70-build-handoff.md) | Package an accepted build at a single handoff | Implemented |
+| 71 | [Preserve verified startup recovery](71-startup-progress.md) | Retain the first recovery when a later smoke stage fails | Implemented |
+| 72 | [Decide repair progress with binary criteria](72-binary-criteria.md) | Give workers a host-owned tree of required outcomes and missing evidence | Implemented |
+| 73 | [Learn from partial repairs](73-partial-repairs.md) | Keep one proven reference and reuse complementary fixes without combining verdicts | Implemented |
+| 74 | [Use the same evidence before retry](74-retry-evidence.md) | Prevent a different failure or a shorter run from resetting a stalled repair | Implemented |
+| 75 | [Separate failed outcomes from useful edits](75-failure-evidence.md) | Show the failed requirement and withhold unsupported causal claims | Implemented |
+| 76 | [Preserve the reference across test changes](76-stable-test-identity.md) | Match test cases across changed reports and flag missing evidence | Implemented |
+| 77 | [Align the repair strategy with verified progress](77-stall-boundary.md) | Count new stalls after a verified partial recovery | Implemented |
+| 78 | [Use measured smoke subconditions](78-smoke-criteria.md) | Compare existing observations with each declared bound and retain the stage verdict | Implemented |
+| 79 | [Prevent recycled credit across evidence changes](79-comparison-boundary.md) | Start a new baseline when a changed comparison would hide an earlier recovery | Implemented |
+| 80 | [Target the active repair](80-current-repair.md) | Keep current measurement gaps in the worker brief and retire initial test failures | Implemented |
+| 81 | [Separate an unobserved measurement from a clean measurement](81-first-measurement.md) | Preserve a recovered gate when the first measurement exposes a different failure | Implemented |
+| 82 | [Give the worker the same repair base the server uses](82-repair-anchor.md) | Identify the exact commit range for reporting files changed during a repair | Implemented |
+| 83 | [Describe interrupted measurement evidence consistently](83-unobserved-metrics.md) | Separate missing observations from measured failures in repair guidance | Implemented |
+| 84 | [Separate failed outcomes from evidence about a method](84-evidence-for-regression.md) | Distinguish repeated misses from proven losses and keep exact patch guards | Implemented |
+| 85 | [Show the diff critic what actually failed](85-critic-repair-context.md) | Ground scope checks in the measured repair base and reserve rebuttals for review | Implemented |
+| 86 | [Keep a complementary repair across an expanded test suite](86-complementary-case-alignment.md) | Show the gained and conflicting obligations using the reference test identities | Implemented |
+| 87 | [Preserve the investigation on an interrupted repair](87-research-resume.md) | Restore a saved finding on resumption of the same measurement repair | Implemented |
+| 88 | [Keep latency-sensitive decisions single-pass](88-single-pass.md) | Exclude duplicate inference and localize delays with existing evidence | Implemented |
+| 89 | [Use earlier changes to choose the next measurement repair](89-measurement-history.md) | Pair measured misses with the changes already tried and locate the limiting step | Implemented |
+| 90 | [Give automatic research the measured timing breakdown](90-research-timings.md) | Include retained scenario durations in the scoped investigation | Implemented |
+| 91 | [Preserve the active slice when guidance returns](91-guidance-lane.md) | Keep the repair worker and RRSI context on the originating lane | Implemented |
+| 92 | [Avoid blind resubmission after a host startup failure](92-host-prerequisites.md) | Distinguish unavailable resources from unnecessary startup dependencies | Implemented |
+| 93 | [Target the current startup blocker](93-startup-target.md) | Prioritize a failed launch check on the same head while retaining earlier measurement evidence | Implemented |
+| 94 | [Keep interrupted attempts from displacing repair evidence](94-measured-history.md) | Use four decided measurements after resuming a measured repair | Implemented |
+| 95 | [Keep the proposed plan actionable on an owner card](95-plan-card.md) | Show an executable plan when a timing choice lacks a binding | Implemented |
+| 96 | [Explain withheld gate inputs at the build boundary](96-gate-inputs.md) | Show the plan error that withholds a private gate binding | Implemented |
+| 97 | [Scope escalation context to its slice](97-escalation-scope.md) | Separate past dependency failures from the current slice's evidence | Implemented |
+| 98 | [Distinguish measurement identifiers from chapter identifiers](98-identifiers.md) | Show the existing identifier rules where the worker needs them | Implemented |
+| 99 | [Apply related timing approvals in one tests turn](99-timing-set.md) | Confirm every pinned case before one contract handoff | Implemented |
+| 100 | [Route a failed smoke stage with outstanding user input](100-smoke-input.md) | Surface a missing manual input linked to the failed stage before assigning a repair | Implemented |

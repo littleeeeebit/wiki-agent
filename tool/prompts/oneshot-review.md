@@ -131,6 +131,13 @@ diff from the base commit to the HEAD under review.
   an earlier merged slice, name the active slice's contract test file in `file`
   (not the merged helper).
 
+- Raise P1 if production code or a happy-path contract test imposes an
+  unrequested client request timeout at or below a latency SLA, turning
+  slow completions into `TimeoutError` and hiding full `elapsed_ms`.
+  Cite the call and affected requirement. Check candidates against the
+  actual units and purpose. Exclude owner-required cutoffs, independent
+  transport guards, fault injection and arrival-time staleness checks.
+
 Grade each finding: P0 is a crash, corruption or lost flow; P1 changes the
 requested behaviour; P2 is a nonblocking suggestion. Style alone is P2.
 
@@ -289,6 +296,14 @@ mechanism, that earlier finding's `area` word for word; one listed without an
 mechanism refused round after round is then seen as one, and the build
 replaces it instead of patching the next case.
 <!-- for: all -->
+
+Batch all real blocking findings in one round rather than surfacing one new
+corner case per round. Never relax P0/P1 for real user-visible failures, broken
+contracts, fakes/mocks, silent fallbacks, or regressions — and never inflate a
+contrived synthetic punctuation or wording micro-puzzle against an already-working
+heuristic into a blocking P1 unless it breaks an explicit contract requirement
+(mark it P2, or raise one architectural P1 proposing a cleaner structural
+mechanism instead of iterative band-aids).
 
 ## What you return
 

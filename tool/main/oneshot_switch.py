@@ -334,7 +334,10 @@ def document(store: oneshot.Store, *, include_omm: bool = True) -> str:
         if o.get("design") and o.get("design_head"):   # as the owner read it on the R1 sheet
             out += [f"Complete approved design at {o['design_head']}: " + ", ".join(oneshot_spec.design_files(o))]
             try:
-                out += ["", "## The approved design", clip(oneshot_sheet.sheet(spec), MAX_SHEET)]
+                if o.get("revision"):
+                    out += ["Read the approved files above for details. The imported code is an unverified draft."]
+                else:
+                    out += ["", "## The approved design", clip(oneshot_sheet.sheet(spec), MAX_SHEET)]
             except Exception:  # noqa: BLE001 -- a sheet this version cannot render: the design stays in the files
                 out += ["", "## The approved design", "Read it from the spec record; it could not be rendered here."]
         if o.get("front_head") and (screens := (o.get("front") or {}).get("screens")):
@@ -360,7 +363,7 @@ def document(store: oneshot.Store, *, include_omm: bool = True) -> str:
     if stopped:
         out += ["", "## Why the run stopped", f"`{stopped.get('reason')}`: {cut(stopped.get('detail'))}"]
     for key, label in (("measures", "Last measured result"), ("cut_measures", "Last interrupted measurement")):
-        if entries := o.get(key):
+        if (entries := o.get(key)) and oneshot_spec.exclusions.current(o, entries[-1]):
             m = entries[-1]
             from . import oneshot_measure
             reason = oneshot_measure.failure(m) if m.get("status") == "failed" else (
@@ -368,7 +371,7 @@ def document(store: oneshot.Store, *, include_omm: bool = True) -> str:
             out += [f"{label} #{m.get('n')} at {m.get('head')}: {m.get('status', 'interrupted')}; "
                     f"episode {m.get('episode') or m.get('from')}; evidence: {(store.folder / 'measure' / str(m.get('folder') or '')).as_posix()}. "
                     f"{cut(reason)}"]
-    if spec and (entries := spec.get("escalations")):
+    if spec and (entries := spec.get("escalations")) and handoff.current_escalation(o, entries[-1]):
         last = entries[-1]
         out += [f"Last escalation: {cut((last.get('escalation') or {}).get('conflict'))}",
                 f"Author's decision: {cut(last.get('answer'))}"]
@@ -383,7 +386,7 @@ def document(store: oneshot.Store, *, include_omm: bool = True) -> str:
         out += ["", f"## The last review ({len(reviews)} rounds so far): {last.get('verdict', '')}",
                 *(f"- [{f.get('severity', '')}] {f.get('location', '')}: {cut(f.get('reason'))}"
                   for f in last["findings"][:MAX_FINDINGS])]
-    if rounds := (o.get("research") or {}).get("rounds"):
+    if (rounds := (o.get("research") or {}).get("rounds")) and oneshot_spec.exclusions.current(o, rounds[-1]):
         out += ["", "## The last deep search's answer", cut(rounds[-1].get("word"))]
     omm_header.append_doc(out, spec, include_omm=include_omm)
     return model_profiles.neutral("\n".join(out))

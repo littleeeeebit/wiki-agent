@@ -32,5 +32,5 @@ export async function leave(closing = false, install?: { version: string; termin
     // Unread is asked about: a turn may still be running.
   }
   if (install) return window.confirm(`${what ? `${what}.\n` : ''}모든 창이 닫힙니다. 입력과 설정을 저장한 뒤 ${install.version} 버전을 설치하고 다시 시작할까요?`)
-  return window.confirm(`${what}. 다시 띄우면 루프는 [계속] 으로 잇는다. 닫을까?`)
+  return window.confirm(`${what}. 다시 열 때 변경이 없는 원샷 구현 작업은 자동으로 한 번 이어갑니다. 리뷰 루프는 [계속]으로 재개합니다. 닫을까요?`)
 }

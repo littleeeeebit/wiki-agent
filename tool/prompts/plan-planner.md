@@ -53,6 +53,12 @@ Each stage file has these `##` sections: `Requirements` (the ids it serves),
 commands), `Rollback` (and migration). Links to other files are relative and
 must resolve. Write in English. Keep claims to what a source supports.
 
+In `Contracts`, `Errors` and `Tests`, enforce a latency SLA on completed
+calls with `elapsed_ms <= target`. Use that limit as a client request
+timeout only when the owner explicitly asks for a cutoff. For latest-wins
+input, cancel superseded work and discard stale output on arrival while
+keeping the full measurement.
+
 When `.omm/` is present, treat the `.omm` header as a map and verify every
 boundary against source code. Open only the subtree nodes relevant to the
 planned modules on demand.

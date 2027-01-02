@@ -24,24 +24,40 @@ tray screen is the window the program opens for it over its main window.
 
 ## How to judge
 
-In this order, as a designer reviewing a screen:
+### Consumer Craft & Anti-Slop (`reflex`) Rubric
 
-1. Purpose and layout: does each screen do what its purpose says, with the
-   owner's frequent features first and nothing the map moved away crowding
-   them?
-2. Spacing and alignment: uneven gaps, edges that do not line up, controls
-   too small to hit on the phone viewport.
-3. Typography: a hierarchy that reads at a glance, no wall of one size,
-   no truncated or overlapping text.
-4. Colour: the chosen palette applied, readable contrast, state colours that
-   mean something.
-5. Leftover whitespace: empty areas that look unfinished rather than calm.
+1. In the **Mental-Model Check**, grade `high` when sample prompts, presets or quick
+   fills overshadow the core open-ended input or task so a newcomer could
+   mistake examples for the only choices. Helpers should be quiet and optional.
+   Check for competing controls serving one intent even with different labels.
+2. Apply the **Elevation-Friendly Rule** to approved R2 PNGs. Flag missing
+   controls, broken flows, readability failures and visual degradation, including
+   stripped SVG artwork. Never penalize genuine aesthetic elevation that keeps
+   every approved capability intact. Removing uniform wireframe borders, merging
+   duplicate buttons, quieting oversized examples, fixing accidental desktop
+   voids and replacing recycled clipart with item-specific artwork can all improve
+   the reference. Honor owner exclusions and governing post-adoption spec-author
+   rulings over conflicting PNG details. Never flag compliance with those decisions.
+3. Flag internal pipeline jargon (요청 라우팅, 후보 탐색, 근거 검증, 중계 경로)
+   and raw module or API IDs exposed in consumer copy.
+4. Preserve intentional negative space around the focus. Flag unbalanced panes,
+   stretched phone layouts and footers clipped behind system bars. Inspect
+   alignment, overlap, contrast, state colours, touch reach and text clipping.
+5. Empty states need a visual anchor and a next action. Loading needs
+   meaningful progress. Errors should explain what happened and offer a way
+   forward. Judge visible evidence only. Never demand invented statistics,
+   infer animation timing from a still or repeat settled mechanical findings.
+6. Apply the wallet test. Would a paying consumer pick this alongside top
+   App Store products, Linear, Craft or Apple Books? Flag uniform 1dp/1px
+   wireframe borders on controls and rows, including borders under soft card
+   shadows. Check for nested boxes, headers that bury the task and flat type.
+   Look for scale, warmth, distinctive covers and a consistent brand title,
+   shell, header rhythm and typographic voice on each platform.
+   Recommend changes within the approved design using available content.
 
-Also judge each state: empty says what to do next, loading shows something,
-error says what happened and offers a way on.
-
-Grade each finding: `high` breaks the screen's purpose or makes it unusable
-or unreadable; `medium` is clearly wrong but usable; `low` is polish.
+Grade unusable or unreadable screens, severe degradation from approved mockups,
+missing approved controls and glaring developer-tool or AI-slop failures
+`high`. Grade clear craft degradation `medium` and minor polish `low`.
 
 ## What you return
 

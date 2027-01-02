@@ -368,6 +368,27 @@ def test_cached_and_replayed_second_opinions_do_not_send_again(world, monkeypatc
     assert len(calls) == 2 and calls[1] == (decision.GEMINI, ["retrieve"])
 
 
+def test_second_opinion_quota_enters_cooldown_and_skips_repeat_http_calls(monkeypatch):
+    decision._SECOND_QUOTA_UNTIL.clear()
+    cfg = decision.Config("active", decision.MODEL, "file", key="primary", gemini_key="quota-key-unique")
+    calls = []
+
+    def fail_quota(model, *args):
+        calls.append(model.model)
+        raise decision.JevError("quota", 429)
+
+    monkeypatch.setattr(decision, "evaluate", fail_quota)
+    first = decision.decide({**req(), "model": cfg.model}, returning({"x": 0.5}), Budget(5, 2, 0), [], POLICY,
+                            second=decision.second_opinion(cfg))
+    second = decision.decide({**req(), "model": cfg.model}, returning({"x": 0.5}), Budget(5, 2, 0), [], POLICY,
+                             second=decision.second_opinion(cfg))
+    assert calls == [decision.GEMINI]
+    assert first["second"]["status"] == "unavailable" and first["second"]["reason_code"] == "quota"
+    assert second["second"]["status"] == "unavailable" and second["second"]["reason_code"] == "quota"
+    assert second["second"]["sent"] is False
+    decision._SECOND_QUOTA_UNTIL.clear()
+
+
 def test_an_uncertain_route_goes_to_the_host_and_its_word_replays_from_the_tape(monkeypatch):
     # direct-02 held out: "What is 17 multiplied by 6?" was retrieved for and withheld, where A answered it.
     calls = []

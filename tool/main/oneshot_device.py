@@ -11,15 +11,18 @@ The emulator is `android_owned`'s, cleaned on every exit; a placement or mechani
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import shutil
+import subprocess
 import time
 from pathlib import Path
 from xml.etree import ElementTree
 
 import android_owned
 from common import is_junction, masked
+from PIL import Image
 
 from . import oneshot, oneshot_android, oneshot_needs
 from .oneshot_profile import DEVICES
@@ -29,11 +32,13 @@ BLOCK = "oneshot-device"
 STATES = ("empty", "full", "loading", "error")
 VIEW = "phone"
 SETTLE_SECONDS = 1.5
+HIERARCHY_ATTEMPTS = 4
 TARGET_DP = 48
 MIN_CONTRAST = 3.0
 MAX_TAPS = 15
 INSTALL_SECONDS = 300
 TESTS_SECONDS = 1800
+TEST_TIMEOUT_MS = 180_000
 DUMP = "/data/local/tmp/oneshot-window.xml"
 # The owner's secrets for the debug build, a JSON object by each need's `env`, inside the app's own storage
 # (`Context.getFilesDir()`): written over standard input before the app starts, removed when the stage ends.
@@ -156,8 +161,6 @@ def cleared(tree: Path, device: dict) -> str:
     """Before the final gate: the app's APK an earlier build left is removed, so the one frozen after is the gate's
     own, built with the values the gate carries. Refused, touching nothing, when Git cannot say whether it tracks
     it, when it does (a build output is never committed), or when the way to it is not plain folders of the tree."""
-
-    import subprocess
 
     apk = device["apk"]
     if not inside(tree, apk):
@@ -303,15 +306,37 @@ class Device:
         """The screen's hierarchy; the dump is removed from the device as soon as it is read, since its text can
         hold a secret. A removal that fails raises, and the phone round keeps it owed (`oneshot_phone.undumped`)."""
 
-        self.adb("shell", "uiautomator", "dump", DUMP)
-        try:
-            text = self.adb("exec-out", "cat", DUMP)
-        finally:
-            self.adb("shell", "rm", "-f", DUMP)
-        try:
-            return ElementTree.fromstring(text)
-        except ElementTree.ParseError as exc:
-            raise ValueError(f"화면 계층을 읽지 못했다 — {exc}") from exc
+        for attempt in range(HIERARCHY_ATTEMPTS):
+            flags = ("--compressed",) if attempt >= 2 else ()
+            dump_cmd = ("shell", "uiautomator", "dump", *flags, DUMP)
+            dump_out = ""
+            exc = None
+            try:
+                dump_out = self.adb(*dump_cmd)
+                text = self.adb("exec-out", "cat", DUMP)
+            except ValueError as error:
+                if re.search(r"owned ADB server|owned emulator|belongs to another process|not found|offline|no devices|"
+                             r"device unauthorized|disconnected|transport error|connection (reset|refused|closed)",
+                             str(error), re.I):
+                    raise
+                exc = error
+            finally:
+                self.adb("shell", "rm", "-f", DUMP)
+
+            if exc is None:
+                try:
+                    return ElementTree.fromstring(text)
+                except ElementTree.ParseError as error:
+                    exc = error
+            if why := self.died():
+                raise ValueError(f"화면 계층을 읽지 못했다 — {why}") from exc
+            if attempt + 1 < HIERARCHY_ATTEMPTS:
+                time.sleep(min(0.5, SETTLE_SECONDS))
+                continue
+            detail = str(exc)
+            if diagnostic := " ".join(dump_out.split())[:160]:
+                detail += f" — {diagnostic}"
+            raise ValueError(f"화면 계층을 읽지 못했다 — {detail}") from exc
 
     def died(self) -> str:
         """A crash or ANR of the app since the last `open`, from the event log; empty when none."""
@@ -401,6 +426,15 @@ def mechanical(root: ElementTree.Element, package: str, size: dict, pixels) -> l
     return list(dict.fromkeys(out))
 
 
+def png_pixels(data: bytes) -> tuple[int, int, bytes] | None:
+    try:
+        with Image.open(io.BytesIO(data), formats=("PNG",)) as picture:
+            image = picture.convert("RGBA")
+            return image.width, image.height, image.tobytes()
+    except (OSError, ValueError):
+        return None
+
+
 def raw(data: bytes) -> tuple[int, int, bytes] | None:
     """`screencap`'s raw RGBA frame: width, height and the pixels after its 12- or 16-byte header."""
 
@@ -420,37 +454,56 @@ def luminance(r: int, g: int, b: int) -> float:
 
 
 def contrast(pixels: tuple[int, int, bytes], box: tuple[int, int, int, int]) -> float:
-    """The contrast between the text's ink and its ground inside `box`, WCAG's ratio of the darkest and the
-    lightest twentieth of its pixels. ponytail: percentiles of one box, not glyph segmentation; it misreads
-    text on a photograph or a gradient, where the critic still judges what it sees."""
+    """Estimate WCAG contrast from interior samples, inset up to four pixels to avoid the control's border.
+    Trimming about 0.25% from each luminance tail rejects stray pixels while keeping sparse text strokes.
+    A photograph or gradient can still skew the estimate, so the critic also reviews the screen."""
 
     width, height, data = pixels
     x1, y1, x2, y2 = max(box[0], 0), max(box[1], 0), min(box[2], width), min(box[3], height)
-    step = max(1, min(x2 - x1, y2 - y1) // 24)
+    bw, bh = max(0, x2 - x1), max(0, y2 - y1)
+    inset = min(4, bw // 8, bh // 8)
+    x1, y1, x2, y2 = x1 + inset, y1 + inset, x2 - inset, y2 - inset
+    if x2 <= x1 or y2 <= y1:
+        return 21.0
+    step = max(1, int(((x2 - x1) * (y2 - y1) / 4096) ** 0.5))
     found = sorted(luminance(*data[(y * width + x) * 4:(y * width + x) * 4 + 3])
                    for y in range(y1, y2, step) for x in range(x1, x2, step))
     if len(found) < 20:
         return 21.0
-    dark, light = found[len(found) // 20], found[-1 - len(found) // 20]
+    idx = min(max(2, len(found) // 400), len(found) // 20)
+    dark, light = found[idx], found[-1 - idx]
     return (light + 0.05) / (dark + 0.05)
 
 
 # -- Scenarios -----------------------------------------------------------------------------------------
 
-def instrumented(output: str) -> list[tuple[str, str, int, str]]:
-    """`am instrument -r`'s results: `(class, test, code, stack)` for each test that finished."""
-
-    out, status = [], {}
+def _instrumentation_statuses(output: str):
+    status = {}
     for line in output.splitlines():
         if line.startswith("INSTRUMENTATION_STATUS: "):
             key, _, value = line[len("INSTRUMENTATION_STATUS: "):].partition("=")
             status[key] = value
         elif line.startswith("INSTRUMENTATION_STATUS_CODE: "):
             code = int(line.split(":", 1)[1].strip() or 0)
-            if code != 1:   # 1 starts a test; 0 passed, -2 failed, -1 errored, -3 and -4 skipped
-                out.append((status.get("class", ""), status.get("test", ""), code, status.get("stack", "")))
+            yield status.get("class", ""), status.get("test", ""), code, status.get("stack", "")
             status = {}
-    return out
+
+
+def instrumented(output: str) -> list[tuple[str, str, int, str]]:
+    """`am instrument -r`'s results: `(class, test, code, stack)` for each test that finished."""
+
+    # 1 starts a test; 0 passed, -2 failed, -1 errored, -3 and -4 skipped
+    return [result for result in _instrumentation_statuses(output) if result[2] != 1]
+
+
+def unfinished(output: str) -> tuple[str, str] | None:
+    active = None
+    for cls, test, code, _ in _instrumentation_statuses(output):
+        if code == 1:
+            active = (cls, test) if cls or test else None
+        elif active == (cls, test):
+            active = None
+    return active
 
 
 def completed(output: str) -> bool:
@@ -475,7 +528,11 @@ def covers(test: str, rid: str, kind: str = "scenario") -> bool:
 def scenario_findings(output: str, wanted: list[str], first: str, owing: list[dict] = ()) -> list[dict]:
     results, out = instrumented(output), []
     if not completed(output):
-        out.append(finding(first, "full", f"시나리오 테스트가 끝까지 돌지 못했다 — {output.strip()[-300:]}"))
+        what = "시나리오 테스트가 끝까지 돌지 못했다"
+        if active := unfinished(output):
+            cls, test = active
+            what += f" — 실행 중이던 테스트 `{cls}#{test}` 가 끝나지 않았다"
+        out.append(finding(first, "full", f"{what} — {output.strip()[-300:]}"))
     for cls, test, code, stack in results:
         if code != 0:
             what = "건너뛰었다" if code in (-3, -4) else "실패했다"
@@ -563,6 +620,23 @@ def inspect(d: Device, spec: dict, folder: Path, stopped=never, *, given: dict |
     return [{**f, "what": masked(f["what"], hide)} for f in found] if hide else found
 
 
+def has_high(findings: list[dict]) -> bool:
+    return any(f["severity"] == "high" for f in findings)
+
+
+def capture_order(o: dict, view: str):
+    """Recheck the last look's failures first, then visit every remaining state exactly once."""
+    pending = {(s["id"], state): s for s in o["front"]["screens"] for state in STATES}
+    last = (o.get("looks") or [{}])[-1]
+    for f in last.get("findings") or []:
+        if f.get("severity") == "high" and f.get("viewport") == view:
+            key = (f.get("screen"), f.get("state"))
+            if screen := pending.pop(key, None):
+                yield screen, key[1], True
+    for (_, state), screen in pending.items():
+        yield screen, state, False
+
+
 def _inspect(d: Device, spec: dict, folder: Path, stopped, hide: dict[str, str]) -> list[dict]:
     o = spec["oneshot"]
     front, frequency = o["front"], o["frequency"]
@@ -573,18 +647,23 @@ def _inspect(d: Device, spec: dict, folder: Path, stopped, hide: dict[str, str])
     # a `never` feature must not.
     findings, seen, anywhere = [], {f: False for f in frequency}, set()
     d.grant(grants(spec), "fixture" in d.d)
-    for s in front["screens"]:
-        for state in STATES:
-            halted(stopped)
-            findings += shot(d, s, state, folder, seen, anywhere, hide)
+    for s, state, priority in capture_order(o, VIEW):
+        halted(stopped)
+        findings += shot(d, s, state, folder, seen, anywhere, hide)
+        if priority and has_high(findings):
+            return findings
     halted(stopped)
     findings += placement(d, front, frequency, stopped)
     halted(stopped)
     first = next(s for s in front["screens"] if s["primary"])
     try:
-        output = d.adb("shell", "am", "instrument", "-w", "-r", d.d["tests"]["runner"], timeout=TESTS_SECONDS)
+        output = d.adb("shell", "am", "instrument", "-w", "-r", "-e", "timeout_msec", str(TEST_TIMEOUT_MS),
+                       d.d["tests"]["runner"], timeout=TESTS_SECONDS)
     except ValueError as exc:   # a runner the test APK does not hold exits non-zero
         output = f"INSTRUMENTATION_FAILED: {exc}"
+    except subprocess.TimeoutExpired as exc:
+        partial = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, (bytes, bytearray)) else (exc.stdout or "")
+        output = f"{partial}\nINSTRUMENTATION_FAILED: am instrument timed out after {int(TESTS_SECONDS)}s"
     findings += scenario_findings(output, scenarios(spec), first["id"], owed(spec))
     if why := d.died():
         findings.append(finding(first["id"], "full", f"시나리오 테스트 중에 {why}"))
@@ -613,7 +692,9 @@ def shot(d: Device, s: dict, state: str, folder: Path, seen: dict, anywhere: set
     try:
         root = d.hierarchy()
         picture = d.adb("exec-out", "screencap", "-p", binary=True)
-        pixels = raw(d.adb("exec-out", "screencap", binary=True))
+        pixels = png_pixels(picture)
+        if pixels is None:
+            pixels = raw(d.adb("exec-out", "screencap", binary=True))
         if hide:   # ponytail: text only, read around the picture; a value drawn as pixels, or shown between, is not seen
             leaked = oneshot_needs.carried([*texts(root), *texts(d.hierarchy())], [], hide)
         if not leaked:

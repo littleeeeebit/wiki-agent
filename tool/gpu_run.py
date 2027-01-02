@@ -131,7 +131,12 @@ def hold(args) -> int:
             return 1
         watch.append((name, handle))
     who = {"session": session, "shell": shell, "escalated": args.escalated}
-    holder = gpu_queue.Holder("agent job", watch=watch, say=say, who=who, ram_gb=ram_gb, version=args.protocol)
+    # Current runners reserve GPU compute and their working tree. Older hooks still need serial admission.
+    request = None
+    if args.protocol == gpu_queue.PROTOCOL:
+        request = gpu_queue.Request(compute="exclusive", ram_gb=ram_gb or 0, keys=gpu_queue.conflicts(roots=[Path.cwd()]))
+    holder = gpu_queue.Holder("agent job", watch=watch, say=say, who=who, version=args.protocol,
+                              request=request, ram_gb=None if request else ram_gb)
     stopped, code, job = None, 1, None
     try:
         counter = holder.take()   # its stop event is watched from the moment the place exists

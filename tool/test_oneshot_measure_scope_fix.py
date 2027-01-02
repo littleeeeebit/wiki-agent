@@ -6,14 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from main import (oneshot_budget_view as budget_view, oneshot_build as build, oneshot_fix,
+from main import (oneshot_budget_view as budget_view, oneshot_build as build, oneshot_fix, oneshot_measure as measure,
                   oneshot_measure_episodes as ep_mod, oneshot_measure_scope as mscope,
                   oneshot_pins, oneshot_preflight, oneshot_review, oneshot_slice, oneshot_smoke, oneshot_spec, specs)
 from oneshot_fixtures import git, spec, write
 from test_main import no_machine_settings  # noqa: F401
-from test_oneshot_build import Turn
+from test_oneshot_build import Turn, measure_plan
 from test_oneshot_fix_rescue import commit, project  # noqa: F401
-from test_oneshot_slice import slice_checkout, sliced  # noqa: F401
+from test_oneshot_slice import save_slice, slice_checkout, sliced  # noqa: F401
 
 REPO = "budget"
 
@@ -119,11 +119,11 @@ def _setup_rescued_portal_repo(ns, *, merge_s5_s6: bool = False):
     ]
     design["outside"] = [
         {"id": "X1", "target": "CloudflareRelay", "does": "free relay", "depends_on": ["R1"]},
-        {"id": "X2", "target": "Data4Library", "does": "public api", "depends_on": ["R2"]},
+        {"id": "X2", "target": "PublicLibraryDirectory", "does": "public directory", "depends_on": ["R2"]},
         {"id": "X3", "target": "UserLlmCompletionApi", "does": "LLM api", "depends_on": ["R1", "R4"],
-         "needs": [{"kind": "secret", "env": "USER_LLM_API_KEY", "what": "LLM"}]},
+         "needs": [{"id": "N1", "kind": "secret", "env": "USER_LLM_API_KEY", "what": "LLM"}]},
         {"id": "X4", "target": "OpenAiEmbeddingApi", "does": "embedding", "depends_on": ["R21"],
-         "needs": [{"kind": "secret", "env": "OPENAI_API_KEY", "what": "OpenAI"}]},
+         "needs": [{"id": "N2", "kind": "secret", "env": "OPENAI_API_KEY", "what": "OpenAI"}]},
         {"id": "X5", "target": "MunicipalLibraryWebPortal", "does": "member portal", "depends_on": ["R11"]},
         {"id": "X6", "target": "LanPeerSyncChannel", "does": "local HTTP", "depends_on": ["R8"]},
     ]
@@ -240,6 +240,87 @@ def test_measurement_fix_scope_allows_chapter_owns_and_non_frozen_tests_only(pro
     assert plan
 
 
+def test_approved_producer_commit_replays_gate_without_relaxing_fix_scope(project, monkeypatch):  # noqa: F811
+    from fastapi import HTTPException
+    from main import oneshot_stuck as stuck, update
+
+    _, tree, base = _setup_rescued_portal_repo(project, merge_s5_s6=True)
+    monkeypatch.setattr(oneshot_spec, "view", oneshot_slice.current)  # This fixture omits the design sheet.
+    name = "core/src/jvmMain/kotlin/app/LibraryCatalogAndLoanService.kt"
+    write(tree, "core/src/jvmTest/kotlin/app/core/S1RegressionTest.kt", "// original fix\n")
+    parent = commit(tree, "S1 regression")
+    producer = tree.parent / "build-producer"
+    git(project.repo, "worktree", "add", "-b", "producer", str(producer), parent)
+    write(producer, name, "// approved producer fix\n")
+    head = commit(producer, "Publish only after saving")
+    raw = spec()
+    raw["oneshot"]["design_head"] = base
+    fix = oneshot_slice.current(raw)
+    failed = dict(n=1, mode="auto", status="failed", episode="portal_sync", head=parent, tests_head=base, ts=3)
+    fix.update(stage="measure", fix="measure", working=None, stopped={"reason": "block"},
+               head=parent, measures=[failed], episode_from="portal_sync", implicated_by={"worker": "review"})
+    plan = dict(scope="plan", changes=[dict(id=name, before="early", after="late")])
+    maintenance = dict(scope="maintenance", kind="server", changes=[
+        dict(id="wiki-agent-server/plan-to-slice-integration", before="pending", after=f"integrate {head}")])
+    raw["escalations"] = [
+        dict(ts=ts, escalation={"target": "drill"}, conflict_key=["drill", "timing", rev, base, base],
+             answer=dict(kind="person", proposed="spec-update", value=value))
+        for ts, rev, value in [(1, base, plan), (4, parent, maintenance)]]
+    raw["oneshot"]["told"] = [dict(ts=2, slice="F1", stage="measure", text=stuck.word(raw, plan))]
+    specs.save(raw)
+    with oneshot_slice.at("F1"):
+        current = oneshot_spec.spec_of(REPO)
+        assert oneshot_fix.scope(_sh, tree, current, [name]) == [name]
+        request = stuck.maintenance_request(current, stuck.word(current, maintenance))
+        oneshot_spec.saved(REPO, oneshot={k: request["oneshot"][k] for k in ("told", "stopped")})
+        assert not stuck.maintenance_state(request)["can_confirm_ready"]
+        approved = stuck.approved_plan_commit(request)
+        assert approved["head"] == head
+        excluded = [{"ts": 5, "terms": ["approved producer"]}]
+        blocked = {**current, "oneshot": {**current["oneshot"], "source_exclusions": excluded}}
+        with pytest.raises(ValueError, match="승인한 빌드 커밋"):
+            oneshot_fix.integrate_plan(_sh, project.repo, blocked, approved)
+        assert git(tree, "rev-parse", "HEAD") == parent
+        for changed in ({"tests_head": "stale"}, {"episode_from": "core"}, {"active_slice": "F2"},
+                        {"source_exclusions": excluded}, {"source_exclusions": [{"ts": 2.5, "terms": ["legacy"]}]}):
+            with pytest.raises(HTTPException) as stale:
+                stuck.approved_plan_commit({**request, "oneshot": {**request["oneshot"], **changed}})
+            assert stale.value.status_code == 409
+        write(producer, "android/src/Main.kt", "// extra change\n")
+        mixed = commit(producer, "Unapproved extra file")
+        with pytest.raises(ValueError, match="직계 자식"):
+            oneshot_fix.integrate_plan(_sh, project.repo, current, {**approved, "head": mixed})
+        combined = git(producer, "commit-tree", mixed + "^{tree}", "-p", parent, "-m", "Both files")
+        with pytest.raises(ValueError, match="소스 파일"):
+            oneshot_fix.integrate_plan(_sh, project.repo, current, {**approved, "head": combined})
+    url = "/api/oneshot/spec/budget/resume"
+    assert project.client.post(url, json={"confirm_ready": True}).status_code == 409
+    monkeypatch.setattr(update, "STARTED", "updated")
+    write(tree, name, "// local edit\n")
+    assert project.client.post(url).status_code == 409
+    assert git(tree, "rev-parse", "HEAD") == parent and "local edit" in (tree / name).read_text()
+    git(tree, "restore", "--", name)
+    sent = []
+    monkeypatch.setattr(build, "send", lambda repo, stage, text, **kw: sent.append((stage, text, kw)))
+    reply = project.client.post(url)
+    assert reply.status_code == 200, reply.text
+    assert sent == [("build", "", {"verify_head": head})]
+    assert git(tree, "rev-parse", "HEAD") == head
+    with oneshot_slice.at("F1"):
+        current = oneshot_spec.spec_of(REPO)
+        state = current["oneshot"]
+        assert state["built_head"] == parent and state["measures"] == [failed]
+        assert state["tests_head"] == state["slice_base"] == base and state["fix"] == "measure"
+        oneshot_fix.integrate_plan(_sh, project.repo, current, state["plan_commit"])
+        paths = build._fix_changes(tree, current, oneshot_slice.current(current))
+        assert name in paths and any(p.endswith("S1RegressionTest.kt") for p in paths)
+        build.check_scope(tree, current, paths)
+        assert oneshot_fix.scope(_sh, tree, current, [name, "android/src/Main.kt"]) == ["android/src/Main.kt"]
+        write(tree, name, "// later edit\n")
+        with pytest.raises(ValueError, match="승인한 빌드"):
+            build.check_scope(tree, current, paths)
+
+
 def test_add_fix_owners_does_not_contaminate_shared_or_future_files(project):  # noqa: F811
     _, f1_tree, _ = _setup_rescued_portal_repo(project)
     write(f1_tree, "core/src/jvmMain/kotlin/app/JvmSupport.kt", "class JvmSupport { val fixed = true }\n")
@@ -261,6 +342,167 @@ def test_add_fix_owners_does_not_contaminate_shared_or_future_files(project):  #
     assert "core/src/jvmMain/kotlin/app/MunicipalAutomation.kt" not in owners
     assert "core/src/jvmMain/kotlin/app/LibraryCatalogAndLoanService.kt" not in owners
     assert owners.get("core/src/jvmTest/kotlin/app/core/S1MunicipalRegressionTest.kt") == {"S1"}
+
+
+def test_merged_calls_stay_bound_to_their_metric(tmp_path, monkeypatch):
+    from main import oneshot_measure_plan as plans
+
+    design = dict(modules=[dict(id="M2", calls=["X2"])],
+                  outside=[dict(id=x, needs=[], depends_on=["R1"]) for x in ("X1", "X2", "X3")])
+    first = dict(id="S1", status="merged", merge={"commit": "base"})
+    second = dict(id="S2", slice_base="base", modules=["M2"], requirements=["R1"], verify={"measure": ["R1"]})
+    current = dict(requirements=[dict(id="R1")], oneshot=dict(design=design, slices=[first, second], active_slice="S2"))
+    plan = measure_plan(8080)
+    metric = plan["metrics"][0]
+    metric["calls"] = ["X1"]
+    baseline = json.dumps(plan).encode()
+    monkeypatch.setattr(plans, "committed", lambda path, rev, name: baseline if (rev, name) == ("base", plans.PLAN) else None)
+    check = {"slice": second["id"], **build.call_contract(current, tmp_path)}
+    assert check["inherited_calls"] == {"total_ok": ["X1"]}
+    issue = dict(scope="plan", target="total_ok.calls", conflict="X1 was rejected",
+                 question="Can the server authorize inherited X1 lookup coverage in the S2 measurement plan "
+                          "while preserving the frozen assertion and the existing live verification?")
+    assert oneshot_preflight.redirect(check, issue)
+    assert not oneshot_preflight.redirect(check, dict(issue, question="Can total_ok.calls include X3?"))
+    assert not oneshot_preflight.redirect(check, dict(issue, conflict="X1 and X3 were rejected"))
+    assert not oneshot_preflight.redirect(check, dict(issue, question="Should we change the coverage of X1?"))
+    with pytest.raises(ValueError, match="X2"):
+        plans.checked(plan, current, tmp_path)
+    metric["calls"] = ["X1", "X2"]
+    assert plans.checked(plan, current, tmp_path)["metrics"][0]["calls"] == ["X1", "X2"]
+    for change in (dict(id="invented"), dict(calls=["X2", "X3"]), dict(calls=["X2", "X99"])):
+        with pytest.raises(ValueError, match="calls"):
+            plans.checked({**plan, "metrics": [{**metric, **change}]}, current, tmp_path)
+
+
+def test_build_fix_reuses_original_verdict_only_for_matching_automated_evidence():
+    metric = {"id": "total", "requirements": ["R1"], "calls": ["X1"], "pass": {"op": ">=", "value": 2}}
+    episode = dict(id="count", metrics=["total"])
+    plan = dict(metrics=[metric], episodes=[episode])
+    passed = dict(n=1, head="candidate", mode="auto", status="passed", episodes=[dict(id="count", ok=True)],
+                  metrics=[dict(metric, value=4, ok=True)])
+    owner = dict(approve=True, note="approved", ts=1)
+    approved = dict(passed, n=2, mode="owner", status="owner", head="old", owner=owner,
+                    metrics=[dict(metric, value=3, ok=True)])
+    replay = dict(passed, n=3, head="review", owner=dict(owner, reused_from=dict(head="old", n=2, reason="review_fix_pass")))
+    target = dict(id="S1", status="merged", verify={"measure": ["R1"]},
+                  measures=[approved, replay, dict(passed, n=4, head="merged")])
+    fix = dict(id="F1", slice="S1", resume_slice="S2", implicated_by={"worker": "build"})
+    state = dict(active_slice="F1", fixes=[fix], slices=[target], built_head="candidate", auto_merge=True)
+    current = {"oneshot": state}
+    approval = mscope.inherited_fix_approval(current, plan, passed)
+    assert approval == dict(owner, reused_from=dict(slice="S1", head="old", n=2, reason="build_fix_pass"))
+    fresh = dict(passed, owner=approval)
+    saved = dict(state, measures=[fresh])
+    assert measure.measured(saved, "candidate") is fresh and measure.owner_approval(saved) is approved
+    for change in (dict(head="old"), dict(metrics=[]), dict(episodes=[]), dict(partial=True)):
+        assert not mscope.inherited_fix_approval(current, plan, {**passed, **change})
+    human = dict(episode, evaluation={"gate": "owner"})
+    assert not mscope.inherited_fix_approval(current, dict(plan, episodes=[human]), passed)
+    changed = {**metric, "pass": {"op": ">=", "value": 1}}
+    assert not mscope.inherited_fix_approval(current, dict(plan, metrics=[changed]),
+                                             dict(passed, metrics=[dict(changed, ok=True, value=4)]))
+    target["measures"].append(dict(approved, owner=dict(approve=False)))
+    assert not mscope.inherited_fix_approval(current, plan, passed)
+    target["measures"] = []
+    assert not mscope.inherited_fix_approval(current, plan, passed)
+
+
+@pytest.fixture
+def scoped_pass():
+    plan = {"inputs": [], "clips": True, "listen": {"silent": "text"}, "watch": {"no_video": "text"},
+            "episodes": [{"id": "a", "what": "first", "minutes": 1, "metrics": ["m1", "m4"]},
+                         {"id": "b", "what": "seed", "minutes": 1, "tier": "replay", "metrics": ["m2"]},
+                         {"id": "c", "what": "future", "minutes": 1, "metrics": ["m3"]}],
+            "metrics": [{"id": f"m{i}", "requirements": [f"R{i}"], "person": False, "cost_tier": "local"}
+                        for i in range(1, 5)]}
+    run = {"n": 1, "head": "h", "mode": "auto", "status": "passed",
+           "episodes": [{"id": i, "ok": True} for i in ("b", "a")],
+           "metrics": [{"id": i, "ok": True, "person": False} for i in ("m1", "m2", "m4")]}
+    return plan, run
+
+
+def test_slice_decides_only_complete_automated_evidence(project, scoped_pass, monkeypatch):  # noqa: F811
+    plan, run = scoped_pass
+    run["head"] = project.base
+    save_slice(REPO, "S1", stage="measure", worktree=str(project.tree), built_head=project.base,
+               verify={"measure": ["R1", "R2"], "smoke": []})
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    monkeypatch.setattr(measure, "env_of", lambda *a: ({}, {}))
+    monkeypatch.setattr(measure, "commented", lambda *a: "")
+    reviews = []
+    monkeypatch.setattr(oneshot_review, "begin", reviews.append)
+
+    def decide(record, expected):
+        save_slice(REPO, "S1", measures=[record])
+        with oneshot_slice.at("S1"):
+            current = oneshot_spec.spec_of(REPO)
+            assert measure.next_step(current["oneshot"], plan, spec=current) == expected
+            assert measure.shown(current)["measure"]["next"] == expected
+        return project.client.post(f"/api/oneshot/spec/{REPO}/measure/decide",
+                                   json={"head": project.base, "n": 1, "approve": True})
+
+    episodes, rows = run["episodes"], run["metrics"]
+    for bad in ({"episodes": episodes[:1]}, {"episodes": episodes[::-1]}, {"metrics": rows[:2]},
+                {"episodes": [episodes[0], {**episodes[1], "error": "failed"}]}, {"clips": ["clip.wav"]},
+                {"metrics": [*rows[:2], rows[0]]},
+                {"metrics": [*rows[:2], {**rows[2], "ok": False}]},
+                {"metrics": [*rows[:2], {**rows[2], "person": True}]}):
+        assert decide({**run, **bad}, "owner").status_code == 409
+    response = decide(run, "decide")
+    assert response.status_code == 200, response.text
+    approved, = oneshot_slice.current(spec())["measures"]
+    assert approved["mode"] == "auto" and approved["owner"]["approve"] and reviews == [REPO]
+
+
+def test_slice_direct_verdict_keeps_owner_and_media_gates(scoped_pass):
+    plan, run = scoped_pass
+    state = {"built_head": "h", "measures": [run], "active_slice": "S1",
+             "slices": [{"id": "S1", "verify": {"measure": ["R1", "R2"]}}]}
+    current = {"oneshot": state}
+    assert measure.next_step(state, plan) == "owner"
+    plan["metrics"][2]["person"] = True
+    plan["episodes"][2]["evaluation"] = {"gate": "owner"}
+    assert measure.next_step(state, plan, spec=current) == "decide"
+    for change in ({"listen": {"output": "audio"}}, {"watch": {"output": "video"}}, {"watch": None}):
+        assert measure.next_step(state, {**plan, **change}, spec=current) == "owner"
+    for change in ({"watch": {"output": "video"}}, {"evaluation": {"gate": "ai_owner"}}):
+        episodes = [{**plan["episodes"][0], **change}, *plan["episodes"][1:]]
+        assert measure.next_step(state, {**plan, "episodes": episodes}, spec=current) == "owner"
+    plan["metrics"][3]["person"] = True
+    assert measure.next_step(state, plan, spec=current) == "owner"
+
+
+@pytest.mark.parametrize("active", [None, "S1"])
+def test_unsliced_and_revision_verdict_require_all_episodes(scoped_pass, active):
+    plan, run = scoped_pass
+    state = {"built_head": "h", "measures": [run], "active_slice": active,
+             "slices": [{"id": "S1", "revision": True, "verify": {"measure": ["R1", "R2"]}}]}
+    current = {"oneshot": state}
+    assert measure.next_step(state, plan, spec=current) == "owner"
+    run["episodes"].append({"id": "c", "ok": True})
+    run["metrics"].append({"id": "m3", "ok": True})
+    assert measure.next_step(state, plan, spec=current) == "decide"
+
+
+@pytest.mark.parametrize(("active", "revision"), [(None, False), ("S1", True), ("S1", False)])
+def test_review_repair_requires_approval_of_the_original_scope(scoped_pass, active, revision):
+    plan, run = scoped_pass
+    plan["chapters"] = [{"id": "seed", "episode": "b", "owns": ["seed.py"]}]
+    prior = {**run, "head": "old", "owner": {"approve": True}}
+    if not active or revision:
+        prior["episodes"] = [*run["episodes"], {"id": "c", "ok": True}]
+        prior["metrics"] = [*run["metrics"], {"id": "m3", "ok": True}]
+    repair = {**run, "n": 2, "episodes": [run["episodes"][0]], "metrics": [run["metrics"][1]]}
+    state = {"built_head": "h", "measures": [prior, repair], "active_slice": active,
+             "slices": [{"id": "S1", "revision": revision, "verify": {"measure": ["R1", "R2"]}}],
+             "build_repair": {"kind": "review", "head": "h", "approved_head": "old", "files": ["seed.py"]}}
+    current = {"oneshot": state}
+    assert mscope.inherited_fix_approval(current, plan, repair)["reused_from"]["head"] == "old"
+    if not active or revision:
+        assert measure.next_step(state, plan, spec=current) == "owner"
+    prior.update(episodes=repair["episodes"], metrics=repair["metrics"])
+    assert not mscope.inherited_fix_approval(current, plan, repair)
 
 
 def test_slice_scoped_episodes_informational_metrics_and_calls_first_attribution(project):  # noqa: F811

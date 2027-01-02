@@ -350,6 +350,35 @@ def test_a_refused_design_answer_is_never_asked_for_again_and_resume_checks_the_
     assert Path(saved["streamed"]).exists() and oneshot.load(rid)["answers_saved"] == [saved]   # still kept
 
 
+def test_excluded_design_rows_are_repaired_once_in_place_without_another_full_prompt(world):
+    from main import oneshot_exclusions
+
+    sent = []
+    other = {"id": "X1", "target": "unchanged"}
+    retired = {"id": "X2", "target": "legacy.example"}
+    replacement = {"id": "X2", "target": "approved.example"}
+
+    def script(text):
+        sent.append(text)
+        value = [other, retired] if len(sent) == 1 else [replacement]
+        yield SimpleNamespace(kind="done", text=fenced("oneshot-outside", value), meta={"cost_usd": 0.1})
+
+    def check(rows):
+        oneshot_exclusions.design({"source_exclusions": [{"terms": ["legacy.example"]}]},
+                                  [], {"outside": rows}, [])
+        return rows
+
+    chat, rid, store = scripted(script)
+    with patch.object(oneshot, "ChatSession", chat):
+        result = oneshot.turned(store, "design", "", "very long original", "oneshot-outside", check)
+    assert result == [other, replacement] and len(sent) == 2
+    assert "X2" in sent[-1] and "unchanged" not in sent[-1] and "very long original" not in sent[-1]
+    assert not oneshot.load(rid).get("pending_answer")
+    assert Path(oneshot.load(rid)["answers_saved"][-1]["streamed"]).is_file()
+    with pytest.raises(ValueError):
+        oneshot.RowCorrection("bad", "oneshot-outside", [retired]).apply("", fenced("oneshot-outside", [other]))
+
+
 def test_a_refused_or_failed_answer_is_kept_whole_and_masked_beside_the_run(world):
     """Through the real `ask`: what the model streamed is kept even when the final is only the CLI's notice."""
 
@@ -1176,6 +1205,19 @@ def test_one_worker_per_run_and_a_second_resume_is_refused(world):
         finally:
             release.set()
             oneshot.close_all()
+
+
+def test_spending_separates_missing_usage_cached_inputs_and_tool_starts():
+    counts = {}
+    for meta in ({"tool": "commandExecution"}, {"tool": "commandExecution", "item_id": "output"},
+                 {"tool": "webSearch"}, {"tool": "tool_result"}, {"tool": "busy"}, {}, {"tool": "background"}):
+        oneshot_profile.count_tool(counts, meta)
+    original = oneshot.charged({}, "build", True, None, 1, meta={
+        "tokens": {"in": 42, "out": 7, "cache_read": 37, "reasoning": 2}, "tool_counts": counts})
+    next_turn = oneshot.charged(original, "build", True, None, 2, meta={"tokens": {"in": None}})
+    assert original["usage"]["build"]["turns"] == 1
+    assert next_turn["usage"]["build"] == {"turns": 2, "seconds": 3, "reported": 1,
+        "input": 42, "output": 7, "cached": 37, "tools": 2, "searches": 1, "prompt_chars": 0}
 
 
 def test_a_turn_cut_by_the_server_dying_is_charged_once_as_unknown(world):

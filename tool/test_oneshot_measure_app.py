@@ -159,6 +159,29 @@ def program(tree: Path) -> dict:
             "health": "http://127.0.0.1:47999/api/link/info", "seconds": 20}
 
 
+def test_desktop_build_command_is_optional_and_checked_like_serve(plan_only):  # noqa: F811
+    tree, plan, s = plan_only
+    s["oneshot"].update(intent={"kinds": ["desktop"]}, stack=[{"part": "build", "tools": [{"name": "python"}]}])
+    plan.pop("serve")
+    plan["dev_ui"]["mode"] = "embedded"
+    plan["measure"]["command"] = "python measure.py {out}"
+    app = plan["app"] = program(tree)
+    assert "build" not in measure.checked(plan, s, tree)["app"]
+    app["build"] = "  python compile.py && python package.py  "
+    assert measure.checked(plan, s, tree)["app"]["build"] == app["build"].strip()
+    for bad in (None, 7, "", "  ", "python compile.py || python package.py"):
+        app["build"] = bad
+        with pytest.raises(ValueError, match="app.build"):
+            measure.checked(plan, s, tree)
+    app["build"] = "python compile.py && undeclared package"
+    with pytest.raises(ValueError, match="undeclared"):
+        measure.checked(plan, s, tree)
+    app["build"] = "python package.py --source forbidden"
+    s["oneshot"]["source_exclusions"] = [{"terms": ["forbidden"]}]
+    with pytest.raises(ValueError, match="제외 규칙"):
+        measure.checked(plan, s, tree)
+
+
 def test_a_run_that_builds_a_pc_app_measures_its_program_never_a_server(at_measure):  # noqa: F811 — the imported fixture
     tree, _ = at_measure
     plan = json.loads((tree / ".wiki/measure.json").read_text(encoding="utf-8"))
@@ -355,6 +378,81 @@ def test_the_servers_own_launch_is_muted_only_by_the_owners_setting_and_a_failed
         launch("auto", "later")   # found playing: the launch ends with that reason, whatever the program did
     assert Watch.made[0].stopped
     assert product.save_muted(False) is False and product.muted() is False
+
+
+def test_no_wait_edge_prefers_deep_product_frames_in_one_sample(tmp_path, monkeypatch):
+    from main import oneshot_startup_timeout as timeout
+
+    member = {"pid": 42, "created": 1, "exe": "python.exe"}
+    monkeypatch.setattr(timeout.process_identity, "identity", lambda pid, tree: member)
+
+    def frame(file, line, name):
+        return {"filename": str(file), "line": line, "name": name}
+
+    imports = [frame("<frozen importlib._bootstrap>", 1, "load")] * 117
+    imports[85] = frame(tmp_path / "audio.py", 79, "load_voice")
+    sample = [{"pid": 42, "os_thread_id": 10, "frames": [frame("C:/lib/thread.py", 90, "_worker")]},
+              {"pid": 42, "os_thread_id": 20, "frames": [frame(tmp_path / "main.py", 450, "watch_parent")]},
+              {"pid": 42, "os_thread_id": 30, "frames": imports},
+              {"pid": 99, "os_thread_id": 40, "frames": [frame(tmp_path / "foreign.py", 1, "other")]}]
+    with patch.object(timeout, "_sample", return_value=sample) as dump, patch.object(timeout, "_waits", return_value=[]):
+        text = timeout._stack(types.SimpleNamespace(members=lambda: [member]), [], (tmp_path,))
+    dump.assert_called_once_with(42)
+    assert text.index("thread 20 main.py:450 watch_parent") < text.index("thread 10")
+    assert text.index("thread 30 audio.py:79 load_voice") < text.index("thread 10")
+    assert "thread 40" not in text and "foreign" not in text and "waits" not in text
+
+
+def test_desktop_timeout_reports_owned_lock_before_cleanup(tmp_path, monkeypatch):
+    from main import oneshot_startup_timeout as timeout
+    from main.oneshot_gate_failure import escalation_key
+
+    job, seen = Job(), {}
+    member = {"pid": 42, "created": 1, "exe": "python.exe"}
+    job.members = lambda: [member]
+    monkeypatch.setattr(timeout, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(timeout.process_identity, "identity", lambda pid, tree: member if pid == 42 else None)
+    monkeypatch.setattr(product, "desktop_build", lambda *a: {"folder": str(tmp_path)})
+    monkeypatch.setattr(product, "desktop_command", lambda *a, **kw: (tmp_path, ["stand-in"], tmp_path, {}))
+    state = {"tasks": [{"id": "voice:imports", "state": "running", "progress": 7, "pid": 42, "error": "private text"},
+                       {"id": "model:onnx/model.onnx", "state": "running", "progress": 0, "pid": 99},
+                       {"id": "C:/private/file", "state": "running", "progress": 1},
+                       {"id": "load/hidden", "state": "failed", "progress": 3}]}
+
+    def health(url):
+        if seen:
+            write(tmp_path, "oneshot-state.json", json.dumps(state))
+
+    def frame(name, file, line):
+        return {"filename": str(file), "line": line, "name": name, "locals": "private text"}
+
+    sample = [
+        {"pid": 42, "os_thread_id": 10, "thread_id": 1, "frames": [
+            frame("load", "<frozen importlib._bootstrap>", 5),
+            frame("exec_module", "<frozen importlib._bootstrap_external>", 6),
+            frame("<module>", "C:/private/blas.py", 247), frame("start", tmp_path / "worker.py", 27)]},
+        {"pid": 42, "os_thread_id": 20, "thread_id": 2, "frames": [
+            frame("load", "<frozen importlib._bootstrap>", 5), frame("read", tmp_path / "reader.py", 16)]},
+        {"pid": 99, "os_thread_id": 30, "thread_id": 3, "frames": [frame("foreign", "other.py", 32)]},
+    ]
+    monkeypatch.setattr(product, "answers", health)
+    monkeypatch.setattr(timeout, "_waits", lambda pid, tids: [(10, 99, 30), (10, 42, 20)])
+    plan = {"app": {"health": "local", "seconds": 0}}
+    with patch.dict(sys.modules, desktop_session=session(tmp_path, job, seen)), \
+            patch.object(timeout, "_sample", side_effect=lambda pid: [] if job.ended else sample) as dump, \
+            pytest.raises(ValueError, match="200 으로 답하지 않았다") as exc, \
+            product.running(measure.episode_desktop, {}, plan, tmp_path, {}, measure.Halted(), tmp_path / "out.log",
+                            {"hidden": "[masked]"}, "auto", root=tmp_path, quiet=False):
+        pytest.fail("Timed out")
+    dump.assert_called_once_with(42)
+    message = str(exc.value)
+    original = "PC 프로그램이 0초 안에 `local` 에 200 으로 답하지 않았다 — app started"
+    assert job.ended and message.startswith(original) and escalation_key(message) == escalation_key(original)
+    assert "voice:imports running progress=7" in message and "model:onnx/model.onnx" in message
+    assert "load/[masked] failed progress=3" in message
+    assert "thread 10 blas.py:247 <module> via worker.py:27 start" in message
+    assert "critical section held by thread 20 reader.py:16 read" in message
+    assert not any(text in message for text in ("foreign", "other.py", "private", "hidden", str(tmp_path)))
 
 
 def test_the_program_must_answer_from_its_own_job_and_not_end(at_measure, tmp_path):  # noqa: F811 — the imported fixture
@@ -614,6 +712,86 @@ def test_web_check_visits_the_workbench_only_in_dev(plan_only, monkeypatch):  # 
     assert probes == [("http://127.0.0.1:8123/dev", "dev")]
 
 
+def test_pc_route_uses_the_application_origin(plan_only):  # noqa: F811
+    from main.oneshot_serve_check import dev_url
+
+    tree, plan, spec = plan_only
+    ui = plan["dev_ui"]
+    ui["route"] = "/inspect/pipeline"
+    assert dev_url(measure.checked(plan, spec, tree)) == "http://127.0.0.1:8123/inspect/pipeline"
+    ui["mode"] = "embedded"
+    with pytest.raises(ValueError, match="dev_ui.mode"):
+        measure.checked(plan, spec, tree)
+    ui["mode"] = "route"
+    spec["oneshot"]["intent"]["kinds"] = ["webapp", "desktop"]
+    plan.pop("serve")
+    plan["app"] = program(tree)
+    with patch.object(measure.oneshot_build, "tools", lambda o: None):
+        assert dev_url(measure.checked(plan, spec, tree)) == "http://127.0.0.1:47999/inspect/pipeline"
+        for bad in (None, "//example.org", "/../dev", "/dev?next=/"):
+            with pytest.raises(ValueError, match="dev_ui.route"):
+                measure.checked({**plan, "dev_ui": {**ui, "route": bad}}, spec, tree)
+        for health in (None, "https://localhost/", "http://example.org", "http://127.0.0.1:65536/"):
+            app = {"run": plan["app"]["run"]}
+            if health:
+                app["health"] = health
+            with pytest.raises(ValueError, match="app.health"):
+                measure.checked({**plan, "app": app}, spec, tree)
+        ui["mode"] = "embedded"
+        assert dev_url(measure.checked(plan, spec, tree)) is None
+
+
+@pytest.mark.parametrize("measure_boot", [False, True])
+def test_pc_route_checks_isolation_dom_and_lock(plan_only, monkeypatch, measure_boot):  # noqa: F811
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from main import oneshot_serve_check as check
+
+    tree, plan, spec = plan_only
+    route = plan["dev_ui"]["route"] = "/tools/inspect"
+    plan["app"] = plan.pop("serve")
+    launches = []
+    markers = ''.join(f'<div id="{k}">visible</div>' for k in plan["dev_ui"]["skeleton"].values())
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != route or self.server.mode == "auto":
+                return self.send_error(404)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(self.server.content.encode())
+
+    @contextlib.contextmanager
+    def started(now, plan, tree, env, halt, log, hide, mode, **options):
+        probe = options.get("probe_hash")
+        assert "ONESHOT_DEV_LOCK_HASH" not in env
+        assert not probe or (probe.startswith("pbkdf2_sha256$") and probe in hide)
+        launches.append((mode, bool(probe)))
+        server.mode = mode
+        server.content = '<main data-dev-ui="dev-ui:lock">PIN</main>' if probe else markers
+        halt.started, halt.members, halt.finished, halt.data = time.time(), lambda: [], lambda: False, tree
+        (tree / check.oneshot_state.STATE).write_text('{"ready":true,"tasks":[]}', encoding="utf8")
+        yield
+
+    monkeypatch.setattr(product, "started", started)
+    monkeypatch.setattr(product, "folder", lambda *_: tree)
+    monkeypatch.setattr(product, "desktop_build", lambda *args: launches.append(("build", False)))
+    specs = types.SimpleNamespace(dirty=lambda _: False, note=lambda *a: None)
+    with serving(HTTPServer(("127.0.0.1", 0), Page)) as server:
+        plan["app"]["health"] = f"http://127.0.0.1:{server.server_port}/api/health"
+        halt = measure.Halted()
+        why = check.serving(tree, None, spec, plan, {"ONESHOT_DEV_LOCK_HASH": "old"}, {},
+                            halt, product=product, specs=specs, measure_boot=measure_boot)
+        assert not why, why
+        prep = [("build", False)] if measure_boot else [("auto", False), ("auto", False)]
+        assert launches == [*prep, ("dev", False), ("dev", True)]
+        with pytest.raises(ValueError, match="404"):
+            check.verify_auto(plan, halt, product)
+        server.content += markers
+        with pytest.raises(ValueError, match="PIN"):
+            check.skeleton(plan, halt, locked=True)
+
+
 @pytest.mark.parametrize("bind", [True, False])
 def test_dev_check_requires_a_fresh_desktop_state(plan_only, monkeypatch, bind):  # noqa: F811
     from main import oneshot_serve_check as check
@@ -621,6 +799,7 @@ def test_dev_check_requires_a_fresh_desktop_state(plan_only, monkeypatch, bind):
     tree, plan, spec = plan_only
     plan["app"] = {}
     plan.pop("serve")
+    plan["dev_ui"]["mode"] = "embedded"
     path = tree / check.oneshot_state.STATE
     stale = dict(ready=True, tasks=[], dev_ui=dict(ready=True, skeleton=dict(stages=True, artifacts=True, feedback=True)))
     path.write_text(json.dumps(stale), encoding="utf8")
@@ -679,6 +858,7 @@ def test_the_builds_check_starts_a_set_up_program_again_and_refuses_setup_done_t
         @contextlib.contextmanager
         def started(now, plan, tree, env, halt, log, hide, mode, *a, **k):   # as `running` leaves it on `halt`
             plan["app"] = {}
+            plan["dev_ui"]["mode"] = "embedded"
             halt.started, halt.members, halt.finished, halt.data = time.time(), lambda: [], lambda: False, data
             starts.append(mode)
             assert env[product.MODE] == mode and "ONESHOT_DEV_LOCK_HASH" not in env
@@ -732,7 +912,13 @@ def test_only_the_real_episode_requests_a_visible_launch_and_keeps_the_logs(
         yield None
     app = program(tree)
     shutil.rmtree(tree / "build")   # its launch is the stand-in's: the tree stays as committed
-    with patch.object(measure, "planned", lambda *a: {**real(*a), "app": app}), \
+    def desktop_plan(*args):
+        plan = real(*args)
+        plan.pop("serve")
+        plan["dev_ui"]["mode"] = "embedded"
+        return {**plan, "app": app}
+
+    with patch.object(measure, "planned", desktop_plan), \
             patch.object(product, "started", started):
         assert measure.serve_check(tree, run, spec()) == ""
         given(url="https://example.test/other")   # the measurement fails: the repair goes to the build

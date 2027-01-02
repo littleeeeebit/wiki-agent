@@ -1,0 +1,7 @@
+# Step 93 — Target the current startup blocker before an older measurement
+
+The current head failed the developer-mode startup check before a new measurement could run. The last measured head had failed two latency obligations. RRSI correctly marked the new measurement unobserved, yet it told the next worker to repair only the old latency targets. Real startup failures were also ignored by the smoke-only target selector.
+
+Use the existing host startup check result to name a failed prerequisite in repair guidance. When a build's current startup check has failed, prioritize that blocker over older measurement targets. Keep the earlier measurement history, known risks and protected IDs. Continue using measured obligations when the latest candidate actually reached measurement. Preserve current smoke and test routing. Recognize a real developer check failure even when the regular launch is delegated to the episode. Do not claim a delegated launch ran or grant credit for a skipped check. Keep observations bound to their head. Use the existing failure channel where feasible. No parsing of error strings, invented test failures, new controllers, score changes or project-specific exceptions.
+
+Do not change execution, approvals, probes, retry budgets or release checks. No additional calls, oververification or reward hacking. Cover this with one focused offline example and keep the implementation minimal.

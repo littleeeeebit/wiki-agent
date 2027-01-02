@@ -5,10 +5,12 @@ what was tried and what the owner said back; a `research` turn with web tools an
 what repeats a tried approach or rests only on official documentation; the loop ends on `converged` or after
 `MAX_ROUNDS`. The owner reads the answer and `[설계에 넣기]` sends its design word through `oneshot_tell.tell`.
 State lives in the run's `oneshot.research`; the turns' files in the run folder's `research/`.
+Server requests use a separate lane record, a local dossier and one research turn for the blocked worker.
 """
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from pathlib import Path
@@ -24,11 +26,12 @@ from .oneshot_spec import oneshot_slice
 router = APIRouter()
 
 MAX_ROUNDS = 4
+AUTO_MAX_ROUNDS = 1
 MAX_TEXT = oneshot_tell.MAX_TELL
 # Characters of raw record the dossier turn reads, each part on its own budget with its newest kept: the owner's
 # words never give way to a long commit history.
 BUDGET = {"words": 60_000, "measures": 20_000, "commits": 40_000}
-RESEARCH_TOOLS = "Read,Glob,Grep,WebSearch,WebFetch"   # read-only, with the web; no shell, no edit
+RESEARCH_TOOLS = oneshot.WEB_READ_TOOLS
 REBUT_TOOLS = "Read,Glob,Grep"
 RUNNING = ("dossier", "research", "rebut")
 DEFAULTS = {"deep_model": "", "deep_effort": "high", "rebut_model": "", "rebut_effort": ""}
@@ -141,31 +144,74 @@ def _worktree(repo: str, spec: dict) -> Path | None:
     return root if root and root.is_dir() else None
 
 
-def materials(repo: str) -> str:
-    """The raw record the dossier is built from: the owner's words, the measurements, and every commit of the build
-    since its worktree started (`start_head`), each within its own `BUDGET`."""
+def _when(ts) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(ts)))
 
-    with oneshot_slice.at(_lane(repo)):
-        spec = oneshot_spec.spec_of(repo)
-        o = spec["oneshot"]
-        when = lambda ts: time.strftime("%Y-%m-%d %H:%M", time.localtime(float(ts)))   # noqa: E731
-        words = "\n".join(f"### {when(w['ts'])} {'D' if w.get('defect') else 'W'} (stage {w.get('stage')})\n\n"
-                          f"{str(w.get('text', '')).strip()}\n" for w in o.get("told") or [])
-        measures = "\n".join(f"- #{m.get('n')} {when(m.get('ts', 0))} build `{str(m.get('head', ''))[:8]}` "
-                             f"{m.get('status')}: {str(m.get('error') or '')[:300]} {str(m.get('notes') or '')[:600]}"
-                             for m in o.get("measures") or [])
-        base = oneshot_slice.base(spec)
-        since = [f"{base}..HEAD"] if base else []   # fixed across design rewrites
-        tree = _worktree(repo, spec) or (Path(spec["worktree"]) if spec.get("worktree") else None)
+
+def _history(spec: dict, tree: Path | None, *, scoped: bool, auto: bool = False) -> str:
+    from .oneshot_measure_plan import valid_seconds
+
+    o = spec["oneshot"]
+    lines, remaining = [], BUDGET["measures"]
+    for m in reversed(o.get("measures") or []):
+        line = (f"- #{m.get('n')} {_when(m.get('ts', 0))} build `{str(m.get('head', ''))[:8]}` "
+                f"{m.get('status')}: {str(m.get('error') or '')[:300]} {str(m.get('notes') or '')[:600]}")
+        if auto and isinstance(times := m.get("timings"), dict):
+            # Keep each duration with its scenario and measurement identity at the history cutoff.
+            for name, seconds in times.items():
+                if valid_seconds(seconds):
+                    pair = f" {json.dumps(name, ensure_ascii=False)}={seconds}s"
+                    if len(line) + len(pair) <= remaining:
+                        line += pair
+        lines.append(line)
+        remaining -= len(line) + 1
+        if auto and remaining < 0:
+            break
+    measures = "\n".join(reversed(lines))
+    # A missing slice base must not widen an automatic request to the entire repository.
+    base = oneshot_slice.current(spec).get("slice_base") if scoped and o.get("slices") else oneshot_slice.base(spec)
+    log = ""
+    if tree is not None and (base or not scoped):
+        since = [f"{base}..HEAD"] if base else []
         try:
             log = specs.sh(["git", "log", "--reverse", "--format=%h %ad %s", "--date=format:%m-%d %H:%M", *since],
-                           tree).stdout or "" if tree is not None else ""
+                           tree).stdout or ""
         except OSError:
-            log = ""
+            pass
+    return "\n".join(["## Every measurement", "", newest(measures, BUDGET["measures"]), "",
+                      "## Every build commit, oldest first", "", newest(log.strip(), BUDGET["commits"])])
+
+
+def materials(repo: str, *, lane: str = "") -> str:
+    """Manual research keeps the owner's full record. An explicit slice only gets its own history."""
+
+    with oneshot_slice.at(lane or _lane(repo)):
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        tree = _worktree(repo, spec) or (Path(spec["worktree"]) if spec.get("worktree") else None)
+        if lane and o.get("slices"):
+            return _history(spec, tree, scoped=True)
+        words = "\n".join(f"### {_when(w['ts'])} {'D' if w.get('defect') else 'W'} (stage {w.get('stage')})\n\n"
+                          f"{str(w.get('text', '')).strip()}\n" for w in o.get("told") or [])
         return "\n".join([
             "## The owner's words, oldest first (D = a defect seen in the running program, W = a design word)", "",
-            newest(words, BUDGET["words"]), "", "## Every measurement", "", newest(measures, BUDGET["measures"]), "",
-            "## Every build commit, oldest first", "", newest(log.strip(), BUDGET["commits"])])
+            newest(words, BUDGET["words"]), "", _history(spec, tree, scoped=False)])
+
+
+def _auto_dossier(spec: dict, tree: Path, blocker: dict) -> str:
+    o = spec["oneshot"]
+    active = oneshot_slice.current(spec)
+    parts = ["## Server blocker", f"{blocker.get('kind', '')} during {blocker.get('stage', '')}", blocker.get("why", "")]
+    if active:
+        fields = ("id", "title", "modules", "tests", "requirements", "stage")
+        parts.extend(["## Active slice", json.dumps({k: active.get(k) for k in fields}, ensure_ascii=False)])
+    rejected = [r for r in (o.get("rrsi") or {}).get("history") or [] if r.get("verdict") == "rejected"]
+    if rejected:
+        fields = ("round", "stage", "head", "summary", "failed_hypotheses", "checks")
+        parts.append("## Recent rejected attempts")
+        parts.extend(json.dumps({k: r.get(k) for k in fields}, ensure_ascii=False) for r in rejected[-5:])
+    parts.append(_history(spec, tree, scoped=True, auto=True))
+    return "\n\n".join(parts)
 
 
 def verdict(final: str, streamed: str) -> dict:
@@ -201,7 +247,7 @@ def _finish_auto(repo: str, auto: bool, s: oneshot.Store, lane: str) -> None:
 
 
 def run(repo: str, *, auto: bool = False, lane: str = "") -> None:
-    """From the last finished round on: a dossier written once, then research and rebut until it converges."""
+    """Resume from the last answer for server requests or the last verdict for owner requests."""
 
     effective_lane = lane or _lane(repo, auto=auto)
     s = store(repo, auto=auto, lane=effective_lane)
@@ -210,6 +256,18 @@ def run(repo: str, *, auto: bool = False, lane: str = "") -> None:
     with oneshot_slice.at(effective_lane):
         try:
             r = s.get()
+            blocker = r.get("auto") or {}
+            is_auto = auto or bool(blocker)
+            rounds = r.get("rounds") or []
+            if is_auto:
+                # A legacy worker may have stopped after saving the answer but before its rebuttal.
+                rounds = [x for x in rounds if (x.get("word") or "").strip()]
+                if len(rounds) >= AUTO_MAX_ROUNDS:
+                    s.put(state="done", rounds=rounds, converged=True, error=None)
+                    _finish_auto(repo, auto, s, effective_lane)
+                    return
+            else:
+                rounds = [x for x in rounds if x.get("verdict")]
             spec = oneshot_spec.spec_of(repo)
             where = _worktree(repo, spec)
             if where is None:
@@ -217,24 +275,39 @@ def run(repo: str, *, auto: bool = False, lane: str = "") -> None:
             dossier = folder / "dossier.md"
             if not dossier.is_file():
                 s.put(state="dossier")
-                final, _, _ = oneshot.ask(s, "design", oneshot.prompt("dossier"), materials(repo), tools="")
+                if is_auto:
+                    final = _auto_dossier(spec, where, blocker)
+                else:
+                    final, _, _ = oneshot.ask(s, "design", oneshot.prompt("dossier"), materials(repo), tools="")
                 dossier.write_text(final.strip() + "\n", encoding="utf-8", newline="\n")
-            rounds = [x for x in r.get("rounds") or [] if x.get("verdict")]
             while True:
                 n = len(rounds) + 1
                 last = rounds[-1] if rounds else None
                 s.put(state="research", rounds=rounds)
                 text = "\n\n".join([
-                    "# The owner's direction", r["direction"],
-                    "# The dossier: what was said, what was tried, what the owner said back", dossier.read_text(encoding="utf-8"),
+                    "# Server request" if is_auto else "# The owner's direction", r["direction"],
+                    "# Slice dossier" if is_auto else "# The dossier: what was said, what was tried, what the owner said back",
+                    dossier.read_text(encoding="utf-8"),
                     *(["# Your previous round", (folder / f"round-{last['n']}.md").read_text(encoding="utf-8"),
                        "# What the critic sent back", "\n".join(f"- {i}" for i in last["verdict"]["items"])] if last else [])])
-                final, meta, _ = oneshot.ask(s, "research", oneshot.prompt("research"), text, where, tools=RESEARCH_TOOLS)
+                system = oneshot.prompt("research") + "\n\n" + oneshot.PUBLISHED_SELECTION
+                if is_auto:
+                    system += ("\n\n" + oneshot.SINGLE_PASS + " A suspected race remains a hypothesis unless "
+                               "the failing run's trace supports it.")
+                    text += ("\n\nFocus strictly on diagnosing and fixing the active slice's exact blocker in the current "
+                             "worktree. External citations are optional for a cause proven by local source or tests, "
+                             "which cannot establish comparative advantage.\n\n" + blocker.get("why", ""))
+                final, meta, _ = oneshot.ask(s, "research", system, text, where, tools=RESEARCH_TOOLS)
                 said = word(final, meta.get("streamed", ""))
                 # every message of the turn, not only its last: the findings and sources the critic and owner read
                 (folder / f"round-{n}.md").write_text((meta.get("streamed") or final).strip() + "\n", encoding="utf-8",
                                                       newline="\n")
                 entry = {"n": n, "word": said, "research": meta.get("asked"), "ts": time.time()}
+                if is_auto and n >= AUTO_MAX_ROUNDS:
+                    entry["verdict"] = {"converged": True, "items": []}
+                    s.put(state="done", rounds=[*rounds, entry], converged=True, error=None)
+                    _finish_auto(repo, auto, s, effective_lane)
+                    return
                 s.put(state="rebut", rounds=[*rounds, entry])
                 final, meta, _ = oneshot.ask(
                     s, rebut_role(), oneshot.prompt("rebut"),

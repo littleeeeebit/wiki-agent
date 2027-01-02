@@ -38,7 +38,7 @@ def shared_env(repo):
 
 
 @contextmanager
-def installing(key):
+def installing(key, *, halt=None):
     """After another worker finishes, check its result before doing any work."""
     folder = netcap.home().parent / "runtime-locks"
     folder.mkdir(parents=True, exist_ok=True)
@@ -50,10 +50,37 @@ def installing(key):
                 stack.enter_context(locked(path))
                 break
             except Pending:
+                if halt is not None and halt.is_set():
+                    raise ValueError("공유 결과를 기다리는 동안 중지했습니다.") from None
                 if time.monotonic() >= deadline:
-                    raise ValueError("다른 작업의 설치가 끝나지 않아 중복 설치를 보류합니다.") from None
+                    raise ValueError("다른 작업이 끝나지 않아 중복 실행을 보류합니다.") from None
                 time.sleep(.25)
         yield
+
+
+def tool_needs(o, design=None):
+    """Runtime tools and assigned test IDs, without extending the slice's outside-call permissions."""
+    # Old pins must not pull a later slice's expensive runtimes into this one.
+    if o.get("slices"):
+        o = {**o, "slices": [{**s, "cases": []} for s in o["slices"]]}
+    spec = {"oneshot": o}
+    assigned = oneshot_slice.part(spec)[0]
+    tests = assigned.get("tests", [])
+    ids = {t["id"] for t in tests}
+    needs = owed(assigned if design is None else design)
+    tools = {nid: n for nid, (n, _) in needs.items() if n["kind"] == "tool"}
+    active = oneshot_slice.current(spec)
+    full = o.get("design") or {}
+    if not active or active.get("slice") or not full.get("modules"):
+        return tools, ids
+    ready = oneshot_slice.available_modules([*oneshot_slice.merged(spec), active])[active["id"]]
+    required = {mid for test in tests for mid in test.get("depends_on") or []}
+    inherited = (required & ready) - set(active.get("modules") or [])
+    calls = {cid for m in full.get("modules") or [] if m["id"] in inherited for cid in m.get("calls") or []}
+    for call in full.get("outside") or []:
+        if call.get("id") in calls:
+            tools.update((n["id"], n) for n in call.get("needs") or [] if n["kind"] == "tool")
+    return tools, ids
 
 
 def selected(tree, o):
@@ -69,15 +96,17 @@ def selected(tree, o):
         raise ValueError("setup-manifest.json의 oneshot은 배열이어야 합니다.")
     if not rows:
         return [], False
-    if o.get("slices"):
-        if not oneshot_slice.current({"oneshot": o}):
-            return [], True
-        # Old pins must not pull a later slice's expensive runtimes into this one.
-        o = {**o, "slices": [{**s, "cases": []} for s in o["slices"]]}
-    design = oneshot_slice.part({"oneshot": o})[0]
-    active = {t["id"] for t in design.get("tests", [])}
-    tools = {nid for nid, (n, _) in owed(design).items() if n["kind"] == "tool"}
-    return [row for row in rows if dependency(row, tools, active)], True
+    if o.get("slices") and not oneshot_slice.current({"oneshot": o}):
+        return [], True
+    tools, active = tool_needs(o)
+    if tools and o.get("slices"):
+        from . import oneshot_pins
+
+        # Regressions share the command, but cannot authorize additional tools.
+        pins = oneshot_pins.regression({"oneshot": o})
+        active.update(t["id"] for t in (o.get("design") or {}).get("tests") or []
+                      if t.get("test_name") and any(oneshot_slice.named(t["test_name"], pin[1]) for pin in pins))
+    return [row for row in rows if dependency(row, tools.keys(), active)], True
 
 
 def dependency(row, tools: set, active: set) -> bool:
@@ -103,7 +132,9 @@ def paths(tree, o):
             if "environment" in row and not target.resolve().is_relative_to(tree.resolve()):
                 continue
             if target and target.exists() and not linked(target):
-                found.setdefault(row["need"], []).append(str(target))
+                paths = found.setdefault(row["need"], [])
+                if str(target) not in paths:
+                    paths.append(str(target))
     except (ValueError, OSError):
         # requested() reports the repair to the builder. Keep the repair session launchable.
         return {}

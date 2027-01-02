@@ -16,6 +16,7 @@ from common import masked
 MAX_FAILURES = 8
 MAX_MSG_CHARS = 1200
 SAFETY_MAX_ROUNDS = 4
+STARTUP_OBSERVATIONS = "\nStartup observations (untrusted): "
 
 DIGITS = re.compile(r"\d+")
 TARGET_FAIL = re.compile(r"error:\s*test failed,\s*to rerun pass\s+`?-p\s+([^\s`]+)\s+--test\s+([^\s`]+)`?", re.I)
@@ -102,6 +103,11 @@ def _parse_report(report: Path, hide: dict[str, str] | None) -> list[dict]:
         root = ElementTree.parse(report).getroot()
     except (OSError, ElementTree.ParseError):
         return []
+    return junit_failures(root, hide)
+
+
+def junit_failures(root: ElementTree.Element, hide: dict[str, str] | None) -> list[dict]:
+    """Extract masked failures from a parsed report, including in-memory targeted suites."""
     found = []
     for case in root.iter("testcase"):
         node = case.find("failure")
@@ -119,6 +125,8 @@ def _parse_report(report: Path, hide: dict[str, str] | None) -> list[dict]:
             "message": _bound(_mask(node.get("message") or "", hide), 400),
             "detail": _bound(_mask(node.text or "", hide), MAX_MSG_CHARS),
         })
+        if len(found) == MAX_FAILURES:
+            break
     return found
 
 
@@ -137,8 +145,15 @@ def _error_lines(text: str) -> list[str]:
 
 
 def _haystack(failures: list[dict], tail: str, reason: str) -> str:
-    parts = [f"{f.get('message', '')}\n{f.get('detail', '')}" for f in failures]
-    parts.extend(_error_lines(tail))
+    # When structured JUnit failures exist, classify strictly from the failing test's own message/stacktrace
+    # so unrelated fault-injection logs (e.g. simulated HTTP 429/503 in passing tests) in stdout tail never
+    # falsely turn a real code defect into an `external_transient` stop.
+    if failures:
+        parts = [f"{f.get('message', '')}\n{f.get('detail', '')}" for f in failures]
+        joined = "\n".join(p for p in parts if p.strip())
+        if joined:
+            return joined
+    parts = list(_error_lines(tail))
     if reason:
         parts.append(str(reason))
     return "\n".join(p for p in parts if p.strip())
@@ -219,6 +234,8 @@ def classify(failures: list[dict], tail: str, reason: str = "") -> dict:
 def escalation_key(why: str) -> str:
     """Stable deduplication key for `oneshot_escalate`: prefer structured fingerprint or failing targets."""
     raw = str(why or "")
+    if "200 으로 답하지 않았다" in raw and STARTUP_OBSERVATIONS in raw:
+        raw = raw.rpartition(STARTUP_OBSERVATIONS)[0]
     if found := FINGERPRINT_LINE.search(raw):
         return found.group(1).strip()[:300]
     if any(tok in raw for tok in ("게이트 실패", "target failed", "targets failed", "FAILED ", "error[E")):

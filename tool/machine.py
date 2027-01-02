@@ -254,33 +254,49 @@ def _dedicated(items) -> dict[int, int] | None:
     return usage if len(adapters) <= 1 else None
 
 
+PDH_MORE_DATA = 0x800007D2
+
+
+def _dedicated_array(read, counter) -> dict[int, int] | None:
+    for _ in range(3):
+        # PDH does not guarantee the size returned for a nonempty undersized buffer. Ask from zero again.
+        size, count = ctypes.c_uint32(), ctypes.c_uint32()
+        args = (counter, 0x400, ctypes.byref(size), ctypes.byref(count))
+        if read(*args, None) & 0xffffffff != PDH_MORE_DATA or not size.value:
+            return None
+        buffer = ctypes.create_string_buffer(size.value)
+        status = read(*args, buffer) & 0xffffffff
+        if status == PDH_MORE_DATA:
+            continue
+        if status or count.value * ctypes.sizeof(_CounterItem) > len(buffer):
+            return None
+        return _dedicated((_CounterItem * count.value).from_buffer(buffer))
+    return None
+
+
 def dedicated_usage() -> dict[int, int] | None:
-    """One uncached WDDM sample for admission only. Never put process usage in hook output."""
+    """One uncached WDDM sample. Never put process usage in hook output."""
 
     if os.name != "nt":
         return None
-    query, counter = ctypes.c_void_p(), ctypes.c_void_p()
     try:
         pdh = ctypes.WinDLL("pdh")
-        if pdh.PdhOpenQueryW(None, 0, ctypes.byref(query)):
-            return None
-        try:
-            path = r"\GPU Process Memory(pid_*)\Dedicated Usage"
-            if pdh.PdhAddEnglishCounterW(query, path, 0, ctypes.byref(counter)) or pdh.PdhCollectQueryData(query):
-                return None
-            size, count = ctypes.c_uint32(), ctypes.c_uint32()
-            args = (counter, 0x400, ctypes.byref(size), ctypes.byref(count))
-            read = pdh.PdhGetFormattedCounterArrayW
-            if read(*args, None) & 0xffffffff != 0x800007D2:   # PDH_MORE_DATA
-                return None
-            buffer = ctypes.create_string_buffer(size.value)
-            if read(*args, buffer) or count.value * ctypes.sizeof(_CounterItem) > len(buffer):
-                return None
-            return _dedicated((_CounterItem * count.value).from_buffer(buffer))
-        finally:
-            pdh.PdhCloseQuery(query)
+        path = r"\GPU Process Memory(pid_*)\Dedicated Usage"
+        for _ in range(2):
+            query, counter = ctypes.c_void_p(), ctypes.c_void_p()
+            if pdh.PdhOpenQueryW(None, 0, ctypes.byref(query)):
+                continue
+            try:
+                if pdh.PdhAddEnglishCounterW(query, path, 0, ctypes.byref(counter)) or pdh.PdhCollectQueryData(query):
+                    continue
+                return _dedicated_array(pdh.PdhGetFormattedCounterArrayW, counter)
+            except OSError:
+                continue
+            finally:
+                pdh.PdhCloseQuery(query)
     except (AttributeError, OSError):
         return None
+    return None
 
 
 def resident_ram(pid: int) -> int:
@@ -365,7 +381,8 @@ def sample(fresh: bool = False) -> dict:
     return found
 
 
-def pools(found: dict, ram_gb=0, vram_gb=0, default_floor=True, ram_peak_gb=0, vram_peak_gb=0, check_vram=True):
+def pools(found: dict, ram_gb=0, vram_gb=0, default_floor=True, ram_peak_gb=0, vram_peak_gb=0, check_vram=True,
+          cpu_probe=False):
     """(name, free, capacity, minimum, peak, safety) in GiB. Every adapter must fit."""
 
     ram = found.get("ram")
@@ -377,8 +394,11 @@ def pools(found: dict, ram_gb=0, vram_gb=0, default_floor=True, ram_peak_gb=0, v
         yield "VRAM", None, 0, vram_gb or 0, vram_peak_gb, 0
     for i, gpu in enumerate(found.get("gpus") or []):
         total = gpu["total"] / 1024
-        yield (f"GPU {i} VRAM", total - gpu["used"] / 1024, total, vram_gb or 0, vram_peak_gb,
-               total * VRAM_FLOOR if default_floor else 0)
+        safety = total * VRAM_FLOOR if default_floor else 0
+        # Only a graphics budget smaller than this adapter's compute floor may replace it.
+        if cpu_probe and vram_peak_gb < safety:
+            safety = 0
+        yield f"GPU {i} VRAM", total - gpu["used"] / 1024, total, vram_gb or 0, vram_peak_gb, safety
 
 
 def shortages(found, reserved=(0, 0), **limits):
@@ -407,7 +427,7 @@ def floor(found: dict, *, ram_gb: float | None = None, vram_gb: float | None = N
     return ""
 
 
-def load_line(found: dict, own: list[dict] | None) -> str:
+def load_line(found: dict, own: list[dict] | None, *, list_all: bool = True) -> str:
     """The load for one call's context. `own`: the listed processes that are this session's, `None` when that
     could not be told."""
 
@@ -425,8 +445,10 @@ def load_line(found: dict, own: list[dict] | None) -> str:
     if gpus is not None and holders is None:   # VRAM read, the process list not: never shown as an empty list
         bits.append(f"GPU processes {UNREAD} (no own-holder check)")
     if holders:
-        names = ", ".join(f"{h['name'] or '?'} {h['pid']}" for h in holders)
-        bits.append(f"on the GPU ({len(holders)}, graphics users included): {names}")
+        count = f"on the GPU ({len(holders)}, graphics users included)"
+        if list_all:
+            count += ": " + ", ".join(f"{h['name'] or '?'} {h['pid']}" for h in holders)
+        bits.append(count)
     if gpus is not None and holders is not None:
         if own is None:
             bits.append(UNOWNED)

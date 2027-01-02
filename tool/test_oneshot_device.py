@@ -6,13 +6,16 @@ screen a control leads to. `android_owned.boot` is replaced by a context that on
 owned emulator itself is `test_android_owned`'s. The build check runs for real on a Git worktree.
 """
 
+import io
 import json
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 from xml.sax.saxutils import quoteattr
 
 import pytest
+from PIL import Image
 
 import android_owned
 from main import oneshot_build, oneshot_critique as critique, oneshot_device as device, oneshot_spec
@@ -40,6 +43,9 @@ PASSED = ("INSTRUMENTATION_STATUS: class=com.example.budget.ScenarioTest\n"
           "INSTRUMENTATION_STATUS: class=com.example.budget.ScenarioTest\n"
           "INSTRUMENTATION_STATUS: test=scenario_R1_addsToTheTotal\nINSTRUMENTATION_STATUS_CODE: 0\n"
           "INSTRUMENTATION_RESULT: stream=OK (1 test)\nINSTRUMENTATION_CODE: -1\n")
+HUNG = PASSED.split("INSTRUMENTATION_RESULT:")[0] + (
+    "INSTRUMENTATION_STATUS: class=com.example.budget.PreviewLaunchTest\n"
+    "INSTRUMENTATION_STATUS: test=directLaunch\nINSTRUMENTATION_STATUS_CODE: 1\n")
 
 
 def node(fid="", text="", box=(48, 300, 1032, 444), clickable=False, package=PKG, desc="", leads="", children=()):
@@ -74,6 +80,7 @@ class Phone:
     def __init__(self, screens: dict):
         self.screens, self.at, self.sent, self.events, self.frame = screens, None, [], "", b""
         self.instrument, self.packages = PASSED, set()
+        self.png = b"\x89PNG\r\n\x1a\nshot"
         # The app's `SECRETS` file as `run-as` writes it; `stored` holds what it held at each start and test run.
         self.secret, self.stored, self.refuse = None, [], set()
 
@@ -102,7 +109,7 @@ class Phone:
                    and n["box"][0] <= x <= n["box"][2] and n["box"][1] <= y <= n["box"][3]]
             self.at = hit[0]["leads"] if hit else self.at
         elif args[:2] == ["exec-out", "screencap"]:
-            return b"\x89PNG\r\n\x1a\nshot" if "-p" in args else self.frame
+            return self.png if "-p" in args else self.frame
         elif args[0] == "install":
             self.packages.add(args[-1])
             out = "Success\n"
@@ -135,6 +142,107 @@ def phone(tmp_path, monkeypatch):
     return p
 
 
+DUMP = ["shell", "uiautomator", "dump", device.DUMP]
+COMPRESSED = ["shell", "uiautomator", "dump", "--compressed", device.DUMP]
+CAT = ["exec-out", "cat", device.DUMP]
+REMOVE = ["shell", "rm", "-f", device.DUMP]
+EVENTS = ["logcat", "-d", "-b", "events"]
+IDLE_ERROR = "ERROR: could not get idle state."
+
+
+def read_hierarchy(phone, *, dumps=(), reads=(), removals=()):
+    replies = {"uiautomator": iter(dumps), "cat": iter(reads), "rm": iter(removals)}
+
+    def respond(folder, args, **options):
+        out = phone.call(folder, args, **options)
+        if args[1] in replies:
+            out = next(replies[args[1]], out)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    with patch.object(android_owned, "call", respond):
+        return device.Device(phone.tree, DEVICE, SIZE, phone.tree).hierarchy()
+
+
+def test_hierarchy_reads_once_without_checking_events_or_sleeping(phone):
+    with patch.object(device.time, "sleep") as sleep:
+        assert read_hierarchy(phone).tag == "hierarchy"
+    assert phone.sent == [DUMP, CAT, REMOVE]
+    sleep.assert_not_called()
+
+
+def test_hierarchy_uses_compressed_after_two_empty_dumps(phone, monkeypatch):
+    monkeypatch.setattr(device, "SETTLE_SECONDS", 1.5)
+    with patch.object(device.time, "sleep") as sleep:
+        assert read_hierarchy(phone, dumps=[IDLE_ERROR] * 2, reads=["", ""]).tag == "hierarchy"
+    assert phone.sent == [DUMP, CAT, REMOVE, EVENTS] * 2 + [COMPRESSED, CAT, REMOVE]
+    assert sleep.call_args_list == [call(0.5)] * 2
+
+
+def test_hierarchy_recovers_when_cat_cannot_find_the_dump(phone):
+    missing = ValueError(f"adb exec-out failed: cat: {device.DUMP}: No such file or directory")
+    assert read_hierarchy(phone, reads=[missing]).tag == "hierarchy"
+    assert phone.sent == [DUMP, CAT, REMOVE, EVENTS, DUMP, CAT, REMOVE]
+
+
+def test_hierarchy_retries_a_failed_dump_and_reports_the_last_error(phone):
+    failure = ValueError(f"adb shell uiautomator failed: {IDLE_ERROR}")
+    with pytest.raises(ValueError, match="화면 계층을 읽지 못했다") as error:
+        read_hierarchy(phone, dumps=[failure] * 4)
+    assert str(error.value).endswith(str(failure))
+    assert error.value.__cause__ is failure
+    assert phone.sent == [DUMP, REMOVE, EVENTS] * 2 + [COMPRESSED, REMOVE, EVENTS] * 2
+
+
+def test_hierarchy_reports_only_the_compact_dump_diagnostic_and_parse_error(phone):
+    out = f"  {IDLE_ERROR}\n\t" + "x" * 200
+    with patch.object(device.time, "sleep") as sleep, pytest.raises(ValueError, match="화면 계층을 읽지 못했다") as error:
+        read_hierarchy(phone, dumps=[out] * 4, reads=["<hierarchy>SECRET_SHOULD_NOT_LEAK"] * 4)
+    message = str(error.value)
+    assert "SECRET_SHOULD_NOT_LEAK" not in message and "\n" not in message
+    assert isinstance(error.value.__cause__, device.ElementTree.ParseError)
+    assert str(error.value.__cause__) in message
+    assert message.endswith((IDLE_ERROR + " " + "x" * 200)[:160])
+    assert phone.sent == [DUMP, CAT, REMOVE, EVENTS] * 2 + [COMPRESSED, CAT, REMOVE, EVENTS] * 2
+    assert sleep.call_args_list == [call(0)] * 3
+
+
+@pytest.mark.parametrize("event", ["am_crash", "am_anr"])
+def test_hierarchy_stops_at_an_app_crash_or_anr(phone, event):
+    phone.events = f"11-15 12:00:00.000 I {event}: [123,0,{PKG},1,java.lang.IllegalStateException]\n"
+    with patch.object(device.time, "sleep") as sleep, pytest.raises(ValueError, match="앱이 죽거나 응답하지 않았다"):
+        read_hierarchy(phone, reads=[""])
+    assert phone.sent == [DUMP, CAT, REMOVE, EVENTS]
+    sleep.assert_not_called()
+
+
+@pytest.mark.parametrize("message", ["adb: device 'R5CR10ABCDE' not found", "rm: Permission denied"])
+def test_hierarchy_never_retries_a_cleanup_failure(phone, message):
+    failure = ValueError(message)
+    with pytest.raises(ValueError) as error:
+        read_hierarchy(phone, reads=[""], removals=[failure])
+    assert error.value is failure
+    assert phone.sent == [DUMP, CAT, REMOVE]
+
+
+def test_hierarchy_stops_when_the_owned_adb_server_is_gone(phone):
+    failure = ValueError("The owned ADB server is gone or its port belongs to another process")
+    with pytest.raises(ValueError) as error:
+        read_hierarchy(phone, dumps=[failure])
+    assert error.value is failure
+    assert phone.sent == [DUMP, REMOVE]
+
+
+@pytest.mark.parametrize("message", ["adb: device 'R5CR10ABCDE' not found", "device offline", "no devices/emulators found"])
+def test_hierarchy_stops_when_cat_loses_the_device(phone, message):
+    failure = ValueError(message)
+    with pytest.raises(ValueError) as error:
+        read_hierarchy(phone, reads=[failure])
+    assert error.value is failure
+    assert phone.sent == [DUMP, CAT, REMOVE]
+
+
 def android_spec(frequency=FREQUENCY, reqs=REQS) -> dict:
     return {"repo": "budget", "requirements": reqs,
             "oneshot": {"profile": {"device": "medium-phone"}, "frequency": frequency,
@@ -150,6 +258,38 @@ def whats(findings) -> str:
 
 
 # -- The look ------------------------------------------------------------------------------------------
+
+def test_one_png_per_state_also_supplies_the_contrast_pixels(phone, tmp_path):
+    data = io.BytesIO()
+    Image.new("RGB", (160, 400), "grey").save(data, "PNG")
+    phone.png = data.getvalue()
+    assert "명암비" in whats(looked(phone, tmp_path))
+    captures = [a for a in phone.sent if a[:2] == ["exec-out", "screencap"]]
+    assert captures == [["exec-out", "screencap", "-p"]] * (len(SCREENS) * len(device.STATES))
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_android_retry_visits_the_failed_state_first_and_only_passes_a_fresh_sweep(phone, tmp_path, fixed):
+    s = android_spec()
+    high = device.finding("S2", "error", "small")
+    s["oneshot"]["looks"] = [{"findings": [{**high, "screen": "gone"}, {**high, "viewport": "window"},
+                                           {**high, "state": "empty", "severity": "low"}, high, high]}]
+    if not fixed:
+        phone.screens["S2"][0]["box"] = (0, 0, 12, 12)
+    shots = tmp_path / "shots"
+    shots.mkdir()
+    (shots / "old.png").touch()
+    findings = looked(phone, tmp_path, s)
+    starts = [a for a in phone.sent if a[:3] == ["shell", "am", "start"]]
+    assert starts[0][-4:] == ["S2", "--es", "oneshot.state", "error"]
+    assert len(phone.booted) == 1 and not (shots / "old.png").exists()
+    assert any(a[:3] == ["shell", "am", "instrument"] for a in phone.sent) == fixed
+    assert any(a[:3] == ["shell", "input", "tap"] for a in phone.sent) == fixed
+    if fixed:
+        assert not findings and len(list(shots.glob("*.png"))) == len(SCREENS) * len(device.STATES)
+    else:
+        assert len(starts) == 1 and findings[0]["severity"] == "high"
+
 
 def test_every_screen_in_every_state_is_shot_on_an_owned_emulator_and_a_clean_app_passes(phone, tmp_path):
     assert looked(phone, tmp_path) == []
@@ -242,6 +382,47 @@ def test_another_scenarios_test_never_stands_in_for_a_missing_one(phone, tmp_pat
 def test_a_run_that_did_not_reach_its_end_fails_even_after_every_test_passed(phone, tmp_path, output):
     phone.instrument = output
     assert "시나리오 테스트가 끝까지 돌지 못했다" in whats(looked(phone, tmp_path))
+
+
+def test_instrumentation_limits_each_test_to_three_minutes(phone, tmp_path):
+    assert looked(phone, tmp_path) == []
+    assert device.TEST_TIMEOUT_MS == 180_000
+    assert ["shell", "am", "instrument", "-w", "-r", "-e", "timeout_msec", str(device.TEST_TIMEOUT_MS),
+            DEVICE["tests"]["runner"]] in phone.sent
+
+
+@pytest.mark.parametrize("partial", [HUNG.encode() + b"\xf0", HUNG, None], ids=["bytes", "text", "empty"])
+def test_instrumentation_timeout_preserves_finished_tests_and_names_the_hung_test(phone, tmp_path, partial):
+    def timed_out(folder, args, **options):
+        if args[:3] == ["shell", "am", "instrument"]:
+            assert options["timeout"] == device.TESTS_SECONDS
+            raise subprocess.TimeoutExpired(args, device.TESTS_SECONDS, output=partial)
+        return phone.call(folder, args, **options)
+
+    with patch.object(android_owned, "call", timed_out):
+        findings = looked(phone, tmp_path)
+    stopped = next(f for f in findings if "시나리오 테스트가 끝까지 돌지 못했다" in f["what"])
+    assert stopped["severity"] == "high" and f"timed out after {device.TESTS_SECONDS}s" in stopped["what"]
+    if partial is not None:
+        assert "`com.example.budget.PreviewLaunchTest#directLaunch`" in stopped["what"]
+        assert "시나리오 R1 의 계측 테스트" not in whats(findings)
+
+
+def test_instrumentation_abort_names_the_test_that_started_but_never_finished():
+    output = ("INSTRUMENTATION_STATUS: class=com.example.budget.ScenarioTest\n"
+              "INSTRUMENTATION_STATUS: test=scenario_R1_addsToTheTotal\nINSTRUMENTATION_STATUS_CODE: 1\n"
+              "INSTRUMENTATION_ABORTED: System has crashed.\n")
+    findings = device.scenario_findings(output, ["R1"], "S1")
+    stopped = next(f["what"] for f in findings if "시나리오 테스트가 끝까지 돌지 못했다" in f["what"])
+    assert "`com.example.budget.ScenarioTest#scenario_R1_addsToTheTotal`" in stopped and "System has crashed." in stopped
+    assert device.instrumented(output) == []
+
+
+def test_unfinished_only_clears_a_test_on_its_own_completion():
+    aborted = "INSTRUMENTATION_ABORTED: System has crashed.\n"
+    assert device.unfinished(PASSED.split("INSTRUMENTATION_RESULT:")[0] + aborted) is None
+    other = "INSTRUMENTATION_STATUS: class=Other\nINSTRUMENTATION_STATUS: test=directLaunch\nINSTRUMENTATION_STATUS_CODE: 0\n"
+    assert device.unfinished(HUNG + other + aborted) == ("com.example.budget.PreviewLaunchTest", "directLaunch")
 
 
 def test_a_passing_test_named_for_a_failure_record_is_not_one(phone, tmp_path):
@@ -401,6 +582,46 @@ def test_text_is_refused_only_when_its_ink_and_ground_lack_contrast():
     small = {**SIZE, "width": 200, "height": 100}
     assert any("명암비" in f for f in device.mechanical(root(node(text="흐림", box=box)), PKG, small, grey))
     assert device.mechanical(root(node(text="또렷", box=box)), PKG, small, black) == []
+
+
+def wide_input(ink, ground, border=0):
+    image = Image.new("RGBA", (600, 140), "black")
+    image.paste(ground, (border, border, image.width - border, image.height - border))
+    # Two groups of four 3×35 strokes cover 1% of the input.
+    for x in (31, 41, 51, 61, 81, 91, 101, 111):
+        image.paste(ink, (x, 52, x + 3, 87))
+    return image.width, image.height, image.tobytes()
+
+
+@pytest.mark.parametrize("ink, ground", [((24, 23, 21), (235, 231, 223)), ((255, 255, 255), (34, 26, 22))])
+def test_sparse_text_in_a_wide_input_keeps_its_contrast(ink, ground):
+    pixels = wide_input(ink, ground)
+    box = (0, 0, *pixels[:2])
+    assert device.contrast(pixels, box) >= 10.0
+    assert device.mechanical(root(node(text="고백", box=box)), PKG, SIZE, pixels) == []
+
+
+@pytest.mark.parametrize("ink", [(210, 210, 210), (255, 255, 255)])
+def test_a_dark_outline_does_not_hide_poor_text_contrast(ink):
+    pixels = wide_input(ink, (255, 255, 255), border=3)
+    box = (0, 0, *pixels[:2])
+    assert device.contrast(pixels, box) < device.MIN_CONTRAST
+    found = device.mechanical(root(node(text="고백", box=box)), PKG, SIZE, pixels)
+    assert any("명암비" in f for f in found)
+
+
+def test_two_stray_pixels_do_not_give_invisible_text_contrast():
+    image = Image.new("RGBA", (32, 32), "white")
+    image.putpixel((8, 8), (0, 0, 0, 255))
+    image.putpixel((24, 24), (0, 0, 0, 255))
+    assert device.contrast((32, 32, image.tobytes()), (0, 0, 32, 32)) < device.MIN_CONTRAST
+
+
+def test_contrast_clips_before_sampling_and_ignores_empty_or_tiny_boxes():
+    pixels = wide_input((255, 255, 255), (255, 255, 255), border=4)
+    assert device.contrast(pixels, (-20, -10, 620, 150)) == 1.0
+    assert device.contrast(pixels, (601, 0, 640, 140)) == 21.0
+    assert device.contrast(pixels, (20, 20, 24, 24)) == 21.0
 
 
 def test_instrumented_results_are_read_per_test():

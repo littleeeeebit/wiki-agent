@@ -2,18 +2,18 @@ import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffe
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Choices } from '@/components/Blocks'
-import { Btn, Zoom } from '@/components/Modal'
+import { Btn, Modal, Zoom } from '@/components/Modal'
 import { Board } from '@/components/OneshotBoard'
 import { OneshotBudget } from '@/components/OneshotBudget'
 import { OneshotConfirm, RefusalHalt } from '@/components/OneshotConfirm'
 import { OneshotFakeCard } from '@/components/OneshotFakeCard'
-import { DevLock, Owner } from '@/components/OneshotMeasure'
+import { DevLock, Input, Owner } from '@/components/OneshotMeasure'
 import { SwitchModels } from '@/components/OneshotModels'
 import { Calls, Leaked, Needs } from '@/components/OneshotNeeds'
 import { PcApprove, PcResults } from '@/components/OneshotPc'
 import { sliceProgress, Tell, TELLS, Track } from '@/components/OneshotTrack'
 import { OneshotUiPanel } from '@/components/UiImprove'
-import type { Answered, RescueOptions, RescuePreview, SlicePlan } from '@/lib/oneshot'
+import type { Answered, RescueOptions, RescuePreview, RevisionPreview, SlicePlan } from '@/lib/oneshot'
 import { api, owns, STOP, type Brief, type Decision, type Gate, type Handset, type Palette,
   type PhoneRound, type RunSummary, type SpecView, type Talk, type Tool, kindLabel,
   ownedNotice, toolText,
@@ -25,6 +25,70 @@ import { cn } from '@/lib/utils'
 
 /** The stage's title, badge and hint, which the window hands down and the layout puts at its top-left. */
 export const Lead = createContext<ReactNode>(null)
+const RedesignAction = createContext<ReactNode>(null)
+
+function Revision({ view, busy, act }: {
+  view: SpecView; busy: boolean; act: (fn: () => Promise<SpecView>) => Promise<boolean>
+}) {
+  const [branch, setBranch] = useState('')
+  const [plan, setPlan] = useState<RevisionPreview>()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [text, setText] = useState('')
+  const preview = async () => {
+    setLoading(true)
+    setError('')
+    setPlan(undefined)
+    try { setPlan(await api.revision(view.repo, branch.trim())) }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    finally { setLoading(false) }
+  }
+  return <details className="shrink-0 px-10 pt-3 text-sm max-[1500px]:px-7 max-[560px]:px-4">
+    <summary className="cursor-pointer">기존 작업트리 변경을 원샷에 통합</summary>
+    <div className="mt-2 flex max-w-3xl flex-col gap-2">
+      <p>현재 빌드에서 이어진 브랜치를 선택하세요. 전체 변경을 새 조각에서 확인합니다. 원본 작업트리와 이전 PR은 그대로 남습니다.</p>
+      <div className="flex gap-2">
+        <input aria-label="통합할 브랜치" className="min-w-0 grow rounded-md border border-border bg-background px-3 py-2"
+          disabled={busy || loading} value={branch} onChange={e => { setBranch(e.target.value); setPlan(undefined); setError('') }} />
+        <Btn disabled={busy || loading || !branch.trim()} onClick={() => void preview()}>{loading ? '확인 중…' : '변경 미리보기'}</Btn>
+      </div>
+      {error && <p role="alert" className="text-destructive">{error}</p>}
+      {plan && <>
+        <details><summary className="cursor-pointer">{plan.current} · {plan.base.slice(0, 8)} → {plan.head.slice(0, 8)} · 변경 파일 {plan.files.length}개 · 미커밋 {plan.pending.length}개</summary>
+          <ul className="max-h-48 overflow-auto break-all">{plan.files.map(f => <li key={f}>{plan.pending.includes(f) && '미커밋 · '}{f}</li>)}</ul>
+        </details>
+        <p>이미 구현한 조각({plan.slices.join(', ')})의 설계와 계약을 다시 확인하고 전체 실측을 진행합니다. 실측과 리뷰가 모두 승인된 뒤 게시합니다. 자동 병합은 꺼집니다.</p>
+        <textarea aria-label="통합 목적과 요구사항" placeholder="유지할 동작과 변경할 요구사항을 적어 주세요." rows={4} maxLength={4000}
+          disabled={busy} className="rounded-md border border-border bg-background px-3 py-2" value={text} onChange={e => setText(e.target.value)} />
+        <Btn tone="primary" disabled={busy || !text.trim()} onClick={() => void act(() => api.integrate(view.repo, plan, text.trim()))}>새 조각으로 통합하고 원샷 시작</Btn>
+      </>}
+    </div>
+  </details>
+}
+
+function SourceExclusions({ view, busy, save }: {
+  view: SpecView; busy: boolean; save: (names: string[]) => Promise<boolean>
+}) {
+  const [text, setText] = useState('')
+  const decisions = view.oneshot.source_exclusions ?? []
+  const names = decisions.flatMap(x => x.terms)
+  const keys = [...new Set(decisions.flatMap(x => x.env ?? []))]
+  const next = text.split(/[,\n]/).map(x => x.trim()).filter(Boolean)
+  return <details className="shrink-0 px-10 pt-3 text-sm max-[1500px]:px-7 max-[560px]:px-4">
+    <summary className="cursor-pointer break-words">프로젝트 전체 제외{names.length ? ` · ${names.join(' · ')}` : ''}
+      {view.exclusion_conflict && <span className="block text-destructive">{view.exclusion_conflict} 설계를 수정해야 실행할 수 있습니다.</span>}
+    </summary>
+    {!!keys.length && <p className="mt-2 break-words">함께 차단된 환경 변수 · {keys.join(' · ')}</p>}
+    <p className="my-2 text-muted-foreground">이 원샷의 모든 조각에서 사용할 수 없는 서비스 이름, 도메인, 환경 변수 이름을 쉼표로 구분해 적어 주세요. 키 값은 넣지 마세요.</p>
+    <p className="mb-2">등록하면 설계부터 테스트와 실측, 게시까지 검사합니다. 이전 실측과 자동 병합 승인은 무효가 되며, 등록한 항목은 이 화면에서 취소할 수 없습니다.</p>
+    <div className="flex flex-wrap items-center gap-2">
+      <input aria-label="제외할 이름" value={text} maxLength={4000} disabled={busy}
+        className="min-w-0 grow rounded-md border border-border bg-background px-3 py-2"
+        onChange={e => setText(e.target.value)} />
+      <Btn disabled={busy || !next.length} onClick={async () => { if (await save(next)) setText('') }}>전체 제외 등록</Btn>
+    </div>
+  </details>
+}
 
 /** The work on the left and what it makes or rests on beside it, each scrolling on its own;
  *  under 1100px the side goes below the work and the window scrolls as one. */
@@ -58,7 +122,10 @@ export const GO = 'h-9 justify-center px-4 text-[13px] font-medium'
 
 /** The decision, held at the bottom of the side while what it decides on scrolls. */
 export function Decide({ children }: { children: ReactNode }) {
-  return <div className="sticky bottom-0 -mx-7 mt-auto flex flex-col gap-2 border-t border-border bg-card px-7 py-4 max-[560px]:-mx-4 max-[560px]:px-4">{children}</div>
+  return <div className="sticky bottom-0 -mx-7 mt-auto flex flex-col gap-2 border-t border-border bg-card px-7 py-4 max-[560px]:-mx-4 max-[560px]:px-4">
+    {children}
+    {useContext(RedesignAction)}
+  </div>
 }
 
 export const Fault = ({ text }: { text: string }) =>
@@ -201,6 +268,26 @@ function rescueOptions(plan: RescuePreview, options: RescueOptions, edit: (chang
   </>
 }
 
+function Redesign({ busy, restart }: { busy: boolean; restart: () => Promise<boolean> }) {
+  const [open, setOpen] = useState(false)
+  const close = () => setOpen(false)
+  return <>
+    <Btn tone="ghost" className="h-8 self-center" disabled={busy} aria-haspopup="dialog"
+      onClick={() => setOpen(true)}>화면 설계부터 다시 하기</Btn>
+    {open && <Modal title="기능 보드로 돌아갈까요?" locked={busy} onClose={close} foot={<>
+      <Btn disabled={busy} onClick={close}>취소</Btn>
+      <Btn tone="primary" disabled={busy} onClick={async () => { if (!await restart()) close() }}>
+        {busy ? '돌아가는 중…' : '기능 보드로 돌아가기'}
+      </Btn>
+    </>}>
+      <div className="space-y-3 text-sm leading-relaxed">
+        <p>현재 화면 설계와 화면 빌드·검토 결과를 초기화합니다. 기능 보드에서 사용 빈도와 첫 화면을 확인한 뒤 새 시안을 만들 수 있습니다.</p>
+        <p>백엔드와 핵심 기능, 이미 병합한 작업은 그대로 유지됩니다.</p>
+      </div>
+    </Modal>}
+  </>
+}
+
 export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: SpecView) => void }) {
   const [view, setView] = useState<SpecView | null>(null)
   const [fault, setFault] = useState('')
@@ -221,27 +308,9 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
 
   const acted = useRef(0)   // a read sent before the owner's last action finished never replaces what it returned
   const writing = useRef(false)
-  // Reads sent, and the latest whose answer is shown: an answer older than the one shown never replaces it, and a
-  // slow server still shows each newer answer as it comes, even with the next poll already sent.
-  const asked = useRef(0), shown = useRef(0)
-  const read = useCallback((loud: boolean) => {
-    const mine = ++asked.current, at = acted.current
-    // A save may announce an intermediate state before the action can return its result or refusal.
-    const current = () => !writing.current && acted.current === at && mine > shown.current
-    api.view(repo).then((v) => {
-      if (current()) {
-        shown.current = mine
-        const next = draftTarget(v)
-        if (target.current && target.current !== next) cancelPreview()
-        target.current = next
-        setView(v)
-      }
-    }).catch((err) => {
-      if (loud && current()) setFault(error(err))
-    })
-  }, [repo, cancelPreview])
+  const etagRef = useRef('')
+  const poll = useRef<{ refresh: () => void; schedule: (working: boolean) => void } | null>(null)
   useLayoutEffect(() => () => { acted.current++; rescueGeneration.current++ }, [repo])
-  useEffect(() => { read(true) }, [read])
   useEffect(() => { if (view) onView?.(view) }, [view, onView])
   // An answer to the agent's question can wait for its turn to let go before the rewrite starts (`answered`).
   // A stop saved while its worker is still ending, or the owner's turn holding the worktree, keeps the switch
@@ -251,35 +320,73 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     || [...(view?.oneshot.slices ?? []), ...(view?.oneshot.fixes ?? [])].some(s => s.working || s.status === 'merging')
     || (!!view?.stopped && ['asked', 'design_input'].includes(view.stopped.reason) && !!view.oneshot.tell_pending?.some((w) => w.answers || w.review_key))
     || !!view?.ending || view?.proposal?.editing === 'running' || view?.proposal?.editing === 'needed'
-    || view?.req_confirm?.plain_status === 'polishing'
+    || view?.req_confirm?.plain_status === 'polishing' || view?.proposal?.card?.plain_status === 'polishing'
+  // A save can arrive between steps or during a slow read. Coalesce those events into one follow-up read.
   useEffect(() => {
-    if (!working) return
-    const timer = window.setInterval(() => read(true), 1500)
-    return () => window.clearInterval(timer)
-  }, [read, working])
-  // The poll above stops at a read that caught the run between two steps; the server goes on (a failed automatic
-  // measurement, its repair, the next measurement) and the feed announces each save. Read again on those, so the
-  // screen never sits on a start button for a step the server already runs.
-  useEffect(() => {
-    const again = () => read(false)
+    etagRef.current = ''
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer: number | undefined
+    let active = false, fetching = false, queued = false
+    function schedule(enabled = active) {
+      active = enabled
+      window.clearTimeout(timer)
+      if (active && !fetching && !document.hidden && !signal.aborted)
+        timer = window.setTimeout(() => void read(true), 2500)
+    }
+    async function read(loud: boolean) {
+      window.clearTimeout(timer)
+      if (signal.aborted || document.hidden) return
+      if (fetching) { queued = true; return }
+      fetching = true
+      const at = acted.current
+      const current = () => !signal.aborted && !writing.current && acted.current === at
+      try {
+        const result = await api.viewIfChanged(repo, etagRef.current, signal)
+        if (!current()) return
+        etagRef.current = result.etag
+        if (result.unchanged) return
+        const next = draftTarget(result.view)
+        if (target.current && target.current !== next) cancelPreview()
+        target.current = next
+        setView(result.view)
+      } catch (err) {
+        if (loud && current()) setFault(error(err))
+      } finally {
+        fetching = false
+        if (queued) { queued = false; void read(false) }
+        else schedule()
+      }
+    }
+    const refresh = () => void read(false)
+    poll.current = { refresh, schedule }
     const on = ['spec-changed', 'focus', 'server-resync']
-    on.forEach((name) => window.addEventListener(name, again))
-    return () => on.forEach((name) => window.removeEventListener(name, again))
-  }, [read])
+    on.forEach((name) => window.addEventListener(name, refresh))
+    document.addEventListener('visibilitychange', refresh)
+    void read(true)
+    return () => {
+      poll.current = null
+      controller.abort()
+      window.clearTimeout(timer)
+      on.forEach((name) => window.removeEventListener(name, refresh))
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [repo, cancelPreview])
+  useEffect(() => { poll.current?.schedule(working) }, [repo, working])
   // A turn starting or ending in this spec's worktree opens or shuts the model switch (`ending`): read again.
   const tree = view?.worktree && same(view.worktree)
   useEffect(() => {
     if (!tree) return
     const turned = (e: Event) => {
       const path = (e as CustomEvent<{ path?: string }>).detail?.path
-      if (path && same(path) === tree) read(false)
+      if (path && same(path) === tree) poll.current?.refresh()
     }
     window.addEventListener('work-turn', turned)
     return () => window.removeEventListener('work-turn', turned)
-  }, [read, tree])
+  }, [tree])
 
   /** Whether the server took it: a refused answer stays in its box to be sent again. */
-  async function act(fn: () => Promise<SpecView>, keepPlan = false) {
+  const act = useCallback(async (fn: () => Promise<SpecView>, keepPlan = false) => {
     if (writing.current) return false
     writing.current = true
     const mine = ++acted.current
@@ -289,6 +396,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
     try {
       const next = await fn()
       if (mine !== acted.current) return false
+      etagRef.current = ''
       target.current = draftTarget(next)
       setView(next)
       return true
@@ -302,7 +410,10 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
         setBusy(false)
       }
     }
-  }
+  }, [cancelPreview])
+
+  const post = useCallback((text: string, asked?: Answered[], turn?: string, defect?: boolean) =>
+    act(() => api.tell(repo, text, asked, turn, defect)), [act, repo])
 
   const inspect = useCallback(async (next: RescueOptions) => {
     const mine = ++rescueGeneration.current
@@ -429,12 +540,26 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   const measureSheet = ownerScreen && view.stage === 'measure' && !view.working && !!view.measure?.plan
   const head = view.measure_secrets?.head ?? view.measure?.head ?? ''
   const inputs = view.measure_secrets?.inputs ?? view.measure?.plan?.inputs.filter(x => x.kind === 'secret') ?? []
+  const buildInputs = view.stage === 'build' && view.stopped && !working && !o.inflight
+    ? view.measure?.plan?.inputs.filter(x => x.kind === 'text' && !x.resolve) : undefined
   const budget = view.budget ? (
     <div className="shrink-0 px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
       <OneshotBudget repo={repo} view={view} busy={busy} act={act} />
     </div>
   ) : null
-  const needs = (view.needs?.length || view.secrets_kept?.length || inputs.length) ? (
+  const needs = <>
+    {!!buildInputs?.length && <section className="grid gap-2 px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
+      <h3 className="font-medium">빌드와 실측에 쓸 입력</h3>
+      {buildInputs.map(x => <Input key={`${repo}-${head}-${x.id}-${x.env}`} repo={repo} head={head} x={x} busy={busy} act={act} />)}
+    </section>}
+    {o.run && !working && view.stage !== 'done' && <SourceExclusions key={o.run} view={view} busy={busy}
+      save={names => act(() => api.exclude(repo, o.run!, names))} />}
+    {o.revision && <p className="shrink-0 px-10 pt-3 text-sm max-[1500px]:px-7 max-[560px]:px-4">
+      {o.revision.branch} · {o.revision.files.length}개 변경 · {o.revision.checkpoint.slice(0, 8)}에서 시작 · 실측과 리뷰 승인 후 게시 · 수동 병합
+    </p>}
+    {!!o.slices?.length && !o.screen && view.stopped && view.active_slice && !working && !view.stop_policy?.decision_required &&
+      <Revision key={view.active_slice} view={view} busy={busy} act={act} />}
+    {(view.needs?.length || view.secrets_kept?.length || inputs.length) ? (
     <div className="shrink-0 px-10 pt-4 max-[1500px]:px-7 max-[560px]:px-4">
       <Needs key={JSON.stringify([repo, source, head])} needs={view.needs ?? []} kept={view.secrets_kept ?? []}
         inputs={inputs} measureSheet={measureSheet} editable={idle && view.stage === 'r1'} busy={busy}
@@ -445,7 +570,8 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
         takeBack={(id) => act(() => api.takeBack(repo, id, source))}
         forget={(env) => act(() => api.forget(repo, env))} />
     </div>
-  ) : null
+    ) : null}
+  </>
   const stopCard = view.stopped && (
     view.stopped.reason === 'fake' && view.fake_review ? (
       <OneshotFakeCard key={`${view.fake_review.head}-${view.fake_review.round}-${view.fake_review.owner_slice}`}
@@ -487,9 +613,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
   }
   // A screen waiting on the owner (a measurement to judge, a round, a sheet), stopped or not: they can still speak
   // to the build, and take waiting words in. Each answer installs the new view, so a started rewrite is followed.
-  const told = { post: (text: string, asked?: Answered[], turn?: string, defect?: boolean) =>
-    act(() => api.tell(repo, text, asked, turn, defect)),
-    apply: () => act(() => api.applyTell(repo)) }
+  const told = { post, apply: () => act(() => api.applyTell(repo)) }
   const uiDesigning = view.stage === 'r2' && !!view.ui_run && !view.stopped
   const tellBlocked = !!view.stop_policy?.decision_required
   const tell = (!view.working || uiDesigning) && TELLS.includes(view.stage) ? (
@@ -503,12 +627,19 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       <div className="shrink-0 px-10 pt-4 pb-6 max-[1500px]:px-7 max-[560px]:px-4"><Tell view={view} {...told} /></div>
     )
   ) : null
+  const canRedesign = !view.working && !!o.features?.length && (idle
+    ? ['phone', 'pc', 'r3'].includes(view.stage)
+    : ['build-front', 'critique'].includes(view.stage))
+  const redesign = canRedesign && (
+    <Redesign key={`${repo}-${o.run}-${view.stage}`} busy={busy} restart={() => act(() => api.uiRedesign(repo))} />
+  )
   if (ownerScreen) return <>{faulted}{backend}{budget}{needs}<Owner key={view.active_slice} repo={repo} view={view} busy={busy} act={act} />{tell}</>
   if (view.stopped) {
     return (
       <>{backend}<Track view={view} {...told} act={act} busy={busy} halt={<>
         {view.phone_owned?.length || unposted || leaked ? faulted : <Fault text={fault} />}
         {stopCard}
+        {redesign}
         {view.stage === 'r3' && o.pc?.results ? <PcResults title="주인 화면 회차 — 통과" results={o.pc.results} /> : null}
         {budget}
         {needs}
@@ -533,7 +664,7 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
         <Board name={view.repo} board={view.board} busy={busy} submit={(f, line, direct) => act(() => api.board(repo, f, line, direct))} />
       )}
       {uiDesigning && view.ui_run && (
-        <OneshotUiPanel key={view.ui_run.id} repo={repo} run={view.ui_run} busy={busy} onRefresh={() => read(false)}
+        <OneshotUiPanel key={view.ui_run.id} repo={repo} run={view.ui_run} busy={busy} onRefresh={() => poll.current?.refresh()}
           onReopenBoard={(rid) => act(() => api.uiReopenBoard(repo, rid))}
           onAdopt={(cid) => act(() => api.uiAdopt(repo, view.ui_run!.id, cid))} />
       )}
@@ -544,18 +675,20 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
           reopen={() => act(() => api.decide(repo, 'r2', { reopen: true, source: view.front_brief?.source }))}
           submit={(body) => act(() => api.decide(repo, 'r2', { ...body, source: view.front_brief?.source }))} />
       )}
-      {idle && view.stage === 'phone' && (
-        <PhonePick repo={repo} round={o.phone} busy={busy} act={act} />
-      )}
-      {/* The approval starts the round. Keyed by the plan, so another plan starts with nothing allowed. */}
-      {idle && view.stage === 'pc' && view.pc_plan && (
-        <PcApprove key={JSON.stringify(view.pc_plan)} repo={repo} view={view} plan={view.pc_plan} busy={busy} act={act} />
-      )}
-      {idle && view.stage === 'r3' && view.r3_sheet && o.r3 && (
-        <Sheet key={`r3-${o.r3.round}-${view.r3_brief?.source}`} gate="r3" text={view.r3_sheet}
-          items={view.r3_items ?? []} state={o.r3} busy={busy} brief={view.r3_brief}
-          submit={(body) => act(() => api.decide(repo, 'r3', { ...body, source: view.r3_brief?.source }))} />
-      )}
+      <RedesignAction.Provider value={redesign}>
+        {idle && view.stage === 'phone' && (
+          <PhonePick repo={repo} round={o.phone} busy={busy} act={act} />
+        )}
+        {/* The approval starts the round. Keyed by the plan, so another plan starts with nothing allowed. */}
+        {idle && view.stage === 'pc' && view.pc_plan && (
+          <PcApprove key={JSON.stringify(view.pc_plan)} repo={repo} view={view} plan={view.pc_plan} busy={busy} act={act} />
+        )}
+        {idle && view.stage === 'r3' && view.r3_sheet && o.r3 && (
+          <Sheet key={`r3-${o.r3.round}-${view.r3_brief?.source}`} gate="r3" text={view.r3_sheet}
+            items={view.r3_items ?? []} state={o.r3} busy={busy} brief={view.r3_brief}
+            submit={(body) => act(() => api.decide(repo, 'r3', { ...body, source: view.r3_brief?.source }))} />
+        )}
+      </RedesignAction.Provider>
       {tell}
       {view.stage === 'done' && view.summary && <Finished summary={view.summary} />}
       {/* Past the PR the Review Loop runs the work: stopped there, its cell and reviewer change here. */}
@@ -563,7 +696,8 @@ export function OneshotSpec({ repo, onView }: { repo: string; onView?: (view: Sp
       {view.stage === 'pr' && <DevLock key={repo} view={view} />}
       {view.working && !uiDesigning && view.stage !== 'done' && <Track view={view} act={act} busy={busy} halt={view.working === 'phone' && (
         <section aria-label="휴대폰 회차" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-5 py-4">
-          <p>휴대폰 <span className="font-mono">{o.phone?.serial}</span> 에서 화면과 시나리오를 검사하는 중이다. 끝나면 설치한 앱을 지운다.</p>
+          {o.phone?.emulator ? <p>관리 에뮬레이터에서 화면과 시나리오를 검사하는 중이다.</p> :
+            <p>휴대폰 <span className="font-mono">{o.phone?.serial}</span> 에서 화면과 시나리오를 검사하는 중이다. 끝나면 설치한 앱을 지운다.</p>}
           <Btn disabled={busy} onClick={() => void act(() => api.stopPhone(repo))}>멈춤</Btn>
         </section>
       ) || view.working === 'pc' && (
@@ -585,28 +719,70 @@ function PhonePick({ repo, round, busy, act }: {
   repo: string; round?: PhoneRound; busy: boolean; act: (fn: () => Promise<SpecView>) => Promise<boolean>
 }) {
   const [found, setFound] = useState<{ devices: Handset[] } | null>(null)
-  const [looking, setLooking] = useState(false)
+  const [pending, setPending] = useState('')
+  const [pairAddress, setPairAddress] = useState('')
+  const [code, setCode] = useState('')
+  const [address, setAddress] = useState('')
+  const [notice, setNotice] = useState('')
   const [fault, setFault] = useState('')
   const [serial, setSerial] = useState(round?.serial ?? '')
   const [keep, setKeep] = useState(!!round?.keep)
-  async function look() {
+  const disabled = busy || !!pending
+  const field = 'mt-1 w-full min-w-0 rounded-md border border-border bg-background px-3 py-2 font-mono max-[560px]:text-base'
+  async function look(action: 'list' | 'pair' | 'connect') {
     setFault('')
-    setLooking(true)
+    setNotice('')
+    setPending(action)
     try {
-      setFound(await api.phones(repo))
+      if (action === 'pair') {
+        setCode('')
+        await api.phonePair(repo, pairAddress.trim(), code)
+        setNotice('페어링을 마쳤다. 무선 디버깅 화면으로 돌아가 연결 주소를 입력한다.')
+        return
+      }
+      setFound(action === 'connect' ? await api.phoneConnect(repo, address.trim()) : await api.phones(repo))
+      if (action === 'connect') setNotice('연결을 마쳤다. 아래 목록에서 검사할 휴대폰을 고른다.')
       await act(() => api.view(repo))   // a cleanup the listing finished leaves the run's notice
-    } catch (err) { setFault(error(err)) } finally { setLooking(false) }
+    } catch (err) { setFault(error(err)) } finally { setPending('') }
   }
   const ready = found?.devices.filter((d) => d.state === 'device') ?? []
   const high = round?.findings?.filter((f) => f.severity === 'high') ?? []
   return (
     <Split label="휴대폰 회차" sideLabel="연결된 휴대폰" side={<>
       <Title><span>연결된 휴대폰</span><span className="font-mono">{found ? ready.length : ''}</span></Title>
-      <Btn disabled={looking || busy} onClick={() => void look()}>{looking ? '찾는 중…' : found ? '다시 찾기' : '휴대폰 찾기'}</Btn>
+      <Btn disabled={disabled} onClick={() => void look('list')}>{pending === 'list' ? '찾는 중…' : found ? '다시 찾기' : '휴대폰 찾기'}</Btn>
+      <details className="min-w-0">
+        <summary className="cursor-pointer py-1 font-medium">Wi-Fi 무선 디버깅</summary>
+        <p className="my-2 text-muted-foreground">Android 11 이상에서 PC와 같은 Wi-Fi에 연결한다. 처음에는 개발자 옵션 → 무선 디버깅 → 페어링 코드로 기기 페어링을 연다.</p>
+        <form className="flex flex-col gap-2" onSubmit={e => { e.preventDefault(); void look('pair') }}>
+          <label>페어링 주소 IP:포트
+            <input className={field} value={pairAddress} onChange={e => setPairAddress(e.target.value)}
+              autoComplete="off" spellCheck={false} placeholder="192.168.1.50:37145" required />
+          </label>
+          <label>페어링 코드 6자리
+            <input className={field} type="password" inputMode="numeric" autoComplete="one-time-code" maxLength={6}
+              value={code} onChange={e => setCode(e.target.value)} pattern="[0-9]{6}" required />
+          </label>
+          <Btn type="submit" className="self-start" disabled={disabled || !pairAddress.trim() || !/^[0-9]{6}$/.test(code)}>
+            {pending === 'pair' ? '페어링 중…' : '페어링'}
+          </Btn>
+        </form>
+        <form className="mt-4 flex flex-col gap-2" onSubmit={e => { e.preventDefault(); void look('connect') }}>
+          <p className="text-muted-foreground">페어링한 뒤에는 무선 디버깅 첫 화면의 IP 주소와 포트를 쓴다. 페어링할 때와 포트가 다르다.</p>
+          <label>연결 주소 IP:포트
+            <input className={field} value={address} onChange={e => setAddress(e.target.value)}
+              autoComplete="off" spellCheck={false} placeholder="192.168.1.50:41221" required />
+          </label>
+          <Btn type="submit" className="self-start" disabled={disabled || !address.trim()}>
+            {pending === 'connect' ? '연결 중…' : '연결'}
+          </Btn>
+        </form>
+      </details>
+      {notice && <p role="status">{notice}</p>}
       <Fault text={fault} />
       {found && !found.devices.length && (
-        <p className="text-muted-foreground">휴대폰이 보이지 않는다. USB 디버깅을 켜고 연결했는지 본다. 다른 ADB 서버(Android Studio 같은)가
-          휴대폰을 잡고 있으면 이 실행의 서버에는 보이지 않으니, 그 서버를 닫고 다시 찾는다.</p>
+        <p className="text-muted-foreground">휴대폰이 보이지 않는다. Wi-Fi로 연결했다면 무선 디버깅 화면의 연결 주소를 다시 확인한다.
+          USB로 연결했다면 디버깅을 허용하고 휴대폰을 사용 중인 다른 ADB 서버를 닫은 뒤 다시 찾는다.</p>
       )}
       {!!found?.devices.length && (
         <fieldset className="flex flex-col gap-1.5">
@@ -617,9 +793,10 @@ function PhonePick({ repo, round, busy, act }: {
               <input type="radio" name="phone" value={d.serial} checked={serial === d.serial} disabled={d.state !== 'device'}
                 onChange={() => setSerial(d.serial)} />
               <span className="flex min-w-0 flex-col">
-                <span>{d.model || '이름 없는 기기'}</span>
-                <span className="font-mono text-[12px] text-faint">{d.serial}</span>
-                {d.state === 'unauthorized' && <span className="text-[12.5px]">휴대폰 화면에서 USB 디버깅을 허용한다</span>}
+                <span>{d.model || '이름 없는 기기'} <span className="rounded bg-secondary px-1.5 py-0.5 text-xs">
+                  {d.transport === 'wifi' ? 'Wi-Fi' : 'USB'}</span></span>
+                <span className="break-all font-mono text-[12px] text-faint">{d.serial}</span>
+                {d.state === 'unauthorized' && <span className="text-[12.5px]">휴대폰 화면에서 디버깅을 허용한다</span>}
                 {d.state !== 'device' && d.state !== 'unauthorized' && <span className="text-[12.5px]">{d.state}</span>}
               </span>
             </label>
@@ -631,13 +808,15 @@ function PhonePick({ repo, round, busy, act }: {
         <span>통과하면 앱을 휴대폰에 남긴다</span>
       </label>
       <Decide>
-        <Btn tone="wait" className={GO} disabled={busy || looking || !ready.some((d) => d.serial === serial)}
+        <Btn tone="wait" className={GO} disabled={disabled || !ready.some((d) => d.serial === serial)}
           onClick={() => void act(() => api.phone(repo, serial, keep))}>이 휴대폰에서 검사</Btn>
+        <Btn className={GO} disabled={disabled}
+          onClick={() => void act(() => api.phone(repo, '', false, true))}>휴대폰 대신 에뮬레이터로 검사</Btn>
       </Decide>
     </>}>
       <div className="flex max-w-[44rem] flex-col gap-4 px-10 py-6 max-[1500px]:px-7 max-[560px]:px-4">
-        <p>에뮬레이터에서 두 번 깨끗하게 통과한 앱을 휴대폰에서 한 번 더 본다. 휴대폰을 USB 로 연결하고, 개발자 옵션에서 USB
-          디버깅을 켜고, 잠금을 푼 채로 둔다.</p>
+        <p>에뮬레이터 검사를 통과한 앱을 실제 휴대폰에서 한 번 더 본다. 개발자 옵션에서 USB 디버깅을 켜고 케이블로 연결하거나,
+          Android 11 이상에서 Wi-Fi 무선 디버깅으로 연결한다. 검사하는 동안 휴대폰은 잠금을 풀고 화면을 켜 둔다.</p>
         <p className="text-muted-foreground">이 실행만의 패키지 이름으로 설치하고, 모든 화면과 시나리오, 첫 화면의 프레임 시간과 메모리를 잰
           뒤 지운다. 고른 휴대폰 말고는 아무 기기에도 명령을 보내지 않고, 다른 앱이나 데이터는 건드리지 않는다.</p>
         {round?.detail && <p role="alert" className="rounded-md bg-wait/10 px-3 py-2">{round.detail}</p>}

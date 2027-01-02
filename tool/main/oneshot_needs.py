@@ -31,6 +31,7 @@ from common import errorlog, folded, masked, overlaps, unescaped
 
 from . import credential_store, oneshot, oneshot_brief as brief, oneshot_runtime, oneshot_sheet as sheet, oneshot_slice, release, specs
 from .oneshot_design_needs import owed   # re-exported: every caller still asks `oneshot_needs.owed`
+from . import oneshot_exclusions as exclusions
 from .oneshot_spec import VIEWS, idle, lane_of, lane_view, raw, saved, spec_of, supported, view
 
 router = APIRouter()
@@ -134,11 +135,13 @@ def shown(spec: dict) -> list[dict]:
 
     o = spec["oneshot"]
     kept = o.get("given") or {}
+    drop = exclusions.dropped(spec)
     return [{**n, "calls": [x["id"] for x in calls], "given": held(spec["repo"], n, kept.get(nid)),
              "leaked": nid in marked(o), "unsure": nid in unsure(o) - marked(o),
              "launch": gate_only(n.get("env") or ""),
              "started": [sheet.KIND_NAMES[k] for k in kept_from(spec, n.get("env") or "")]}
-            for nid, (n, calls) in owed(o.get("design") or {}).items() if n["kind"] != "tool"]
+            for nid, (n, calls) in owed(o.get("design") or {}).items()
+            if n["kind"] != "tool" and (n.get("env") or "").upper() not in drop]
 
 
 def missing(spec: dict) -> list[dict]:
@@ -162,7 +165,10 @@ def _given(spec: dict, strict: bool = False) -> list[tuple[str, str, str]]:
     `strict`: a store that cannot be read raises `ValueError`, never taken for a secret not given."""
 
     out = []
+    drop = exclusions.dropped(spec)
     for nid, n in secret_needs(spec):
+        if n["env"].upper() in drop:
+            continue
         try:
             value = release.secret_read(name(spec["repo"], n["env"]))
         except (OSError, ValueError):   # no store on this host, or one that cannot be read: it is not given
@@ -251,9 +257,8 @@ def runtime_env(spec: dict, path: Path | None = None, role: str | None = None) -
         tree = Path(spec["worktree"])
         local = [tree / ".venv" / ("Scripts" if os.name == "nt" else "bin"), tree / "node_modules/.bin"]
         search = os.pathsep.join([*(str(p) for p in local if p.is_dir()), search])
-    for nid, (n, _) in owed(runtime_design(spec)).items():
-        if n["kind"] != "tool":
-            continue
+    tools, _ = oneshot_runtime.tool_needs(o, runtime_design(spec))
+    for nid, n in tools.items():
         previous = (o.get("given") or {}).get(nid) or {}
         paths = []
         if previous.get("path") and held(spec["repo"], n, previous):
@@ -267,6 +272,7 @@ def runtime_env(spec: dict, path: Path | None = None, role: str | None = None) -
     result = {"ONESHOT_RUNTIME_TOOLS": json.dumps(found, ensure_ascii=False)} if found else {}
     if role == "build":
         result.update(oneshot_runtime.shared_env(spec.get("repo")))
+        result.update(exclusions.hook_env(o))
     if spec.get("worktree") and found:
         if paths := oneshot_runtime.paths(tree, o):
             result["ONESHOT_RUNTIME_PATHS"] = json.dumps(paths, ensure_ascii=False)
@@ -280,7 +286,7 @@ def gate_env(spec: dict, env: dict | None, strict: bool = False) -> dict | None:
 
     if programs := runtime_env(spec):
         env = {**(os.environ if env is None else env), **programs}
-    if not (declared := {n["env"].upper() for _, n in secret_needs(spec)}):
+    if not (declared := {n["env"].upper() for _, n in secret_needs(spec)} | exclusions.dropped(spec, env)):
         return env
     drop = declared | server_only(declared, [])
     base = {k: v for k, v in (os.environ if env is None else env).items() if k.upper() not in drop}
@@ -354,6 +360,7 @@ def agent(spec: dict | None, path: Path | None = None) -> tuple[dict, dict]:
             if last := (spec["oneshot"].get("smoke_revision") or {}).get("env"):
                 inputs = [{"kind": "secret", "env": last}]
     env.update({k: None for k in server_only(set(env), inputs) if not LAUNCH.fullmatch(k)})
+    env.update(dict.fromkeys(exclusions.dropped(spec)))
     return env, hidden(spec, given)   # every given value masked, a launch name's too: the gate's output carries it
 
 
@@ -524,7 +531,7 @@ def given_in(spec: dict, env: dict | None, own: frozenset[str] | set[str] = froz
 
     have = {k.upper(): v for k, v in (env or {}).items()}
     given = {n["env"]: have.get(n["env"].upper()) for _, n in secret_needs(spec) if n["env"].upper() not in own}
-    return given | dict.fromkeys(server_only(set(given), []) - own)
+    return given | dict.fromkeys((server_only(set(given), []) | exclusions.dropped(spec) | exclusions.dropped(spec, env)) - own)
 
 
 def held_in(text: str, hide: dict) -> list[str]:
@@ -631,6 +638,8 @@ def publishable(path: Path, spec: dict) -> str:
 
     hide: dict = {}
     try:
+        if why := exclusions.refusal(path, spec):
+            return why
         hide = agent(spec)[1]
         return masked(leaked(path, spec, hide, ""), hide)   # as the stop that keeps it shows it
     except Exception as exc:
@@ -712,7 +721,10 @@ def told(spec: dict) -> str:
 
     given = spec["oneshot"].get("given") or {}
     lines, tools = [], []
+    drop = exclusions.dropped(spec)
     for nid, (n, calls) in owed(runtime_design(spec)).items():
+        if (n.get("env") or "").upper() in drop:
+            continue
         uses = ", ".join(x["id"] for x in calls)
         if n["kind"] == "secret" and gate_only(n["env"]):
             lines.append(f"- `{n['env']}`: {nid} {n['what']}, a secret the server's gate alone has: it is not in "
@@ -769,6 +781,8 @@ def need_of(repo: str, nid: str, source: str, *, giving: bool = False) -> tuple[
     o = spec["oneshot"]
     found = owed(o.get("design") or {}).get(nid)
     if giving and found and found[0]["kind"] == "secret":
+        if found[0]["env"].upper() in exclusions.dropped(spec):
+            raise HTTPException(409, "프로젝트에서 제외한 자격 증명입니다.")
         supported(o)
     else:
         idle(o, "r1")

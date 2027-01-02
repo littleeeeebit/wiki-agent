@@ -2,8 +2,8 @@
 `docs/plans/oneshot/7-android.md`, step 7d): its own ADB server, an AVD under the run's folder, a console
 port outside every ADB server's scan, and an ownership record that outlives the process.
 
-Nothing here reaches the owner's default ADB server on port 5037, a default device or a physical device;
-the phone round's server (`android_phone`, record kind `phone`) is the one owned server with USB open.
+Nothing here reaches the owner's default ADB server on port 5037 or a default device. Only the phone
+round's server (`android_phone`, record kind `phone`) opens USB and wireless discovery.
 Every `adb` call names the owned server's port, and the owned serial once there is one. Each call first
 checks that the port's listener is still the recorded server and the console's listener the recorded
 emulator. The record is written before the first mutation, and each resource joins it just before it is
@@ -69,6 +69,14 @@ def environment(extra: dict | None = None) -> dict:
 
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("ANDROID_", "ADB_"))}
     return {**env, **ISOLATED, **(extra or {})}
+
+
+def adb_environment(record: dict) -> dict:
+    if record.get("kind") != "phone":
+        return environment()
+    extra = record.get("adb_env") or {}
+    return environment({k: extra[k] for k in ("ADB_USB", "ADB_MDNS", "ADB_MDNS_OPENSCREEN", "ANDROID_USER_HOME")
+                        if k in extra})
 
 
 def adb_version(adb: Path) -> tuple[int, ...]:
@@ -252,15 +260,16 @@ def call(folder: Path, args: list[str], *, device: bool = True, timeout: float =
     if device and not (record.get("serial") and (record.get("kind") == "phone" or emulator_ok(record))):
         raise ValueError("The owned emulator is gone or its console port belongs to another process")
     with Relay(record["server"]) as relay:
+        env = adb_environment(record)
         argv = [record["tools"]["adb"]["path"], "-P", str(relay.port),
                 *(["-s", record["serial"]] if device else []), *args]
         if stream:
             sys.stdout.flush()
             # Named outright: a child given a console of its own writes there, not to inherited handles.
             done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr,
-                                  env=environment(), **process.background_options())
+                                  env=env, **process.background_options())
         else:
-            done = subprocess.run(argv, input=data, capture_output=True, timeout=timeout, env=environment(),
+            done = subprocess.run(argv, input=data, capture_output=True, timeout=timeout, env=env,
                                   **process.background_options())
     if relay.refused:
         raise ValueError(f"adb {' '.join(args[:2])} reached nothing: {relay.refused}")
@@ -367,14 +376,15 @@ def boot(folder: Path, tools: dict, device: dict | None = None, renderer: str = 
 
 
 def serve(folder: Path, record: dict, extra: dict | None = None) -> None:
-    """The record's own ADB server started and identified on a free port; `extra` opens its discovery
-    (the phone round's `ADB_USB`)."""
+    """Start a server on its own port. Only a phone may opt in to USB, mDNS and a pairing key home."""
 
     adb = record["tools"]["adb"]["path"]
+    if record.get("kind") == "phone" and extra:
+        record["adb_env"] = extra
     record["server"] = {"port": free_port()}
     save(folder, record)
     client = launched(folder, record, "client", [adb, "-P", str(record["server"]["port"]), "start-server"],
-                      environment(extra), folder / "adb-server.log")
+                      adb_environment(record), folder / "adb-server.log")
     if client.wait(60):
         raise ValueError("The owned adb start-server failed")
     held = listeners(record["server"]["port"])

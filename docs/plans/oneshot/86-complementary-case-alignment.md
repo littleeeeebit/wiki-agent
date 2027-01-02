@@ -1,0 +1,7 @@
+# Step 86 — Keep a complementary repair across an expanded test suite
+
+The real measurement changed from 1110 on a 263-test build to 1011 on a 265-test build. Both passed all old test identities. The controller correctly retained the reference, declined progress and recorded the lost metric. Its worker guidance omitted the newly solved metric entirely because example selection compared raw suite shapes even though reference selection had aligned the tests.
+
+Use the same alignment in guidance as in the reference comparison. Permit a complementary example only with the same non-test obligations, a comparable suite and the complete original case identities. Use the reference coordinate system before computing nondominance, gains and conflicts. Additional tests cannot generate a gain. Do not treat missing, unmapped or newly unobserved cases as solutions. Reuse available case identities for historical examples when stored once per cohort. Preserve the existing protections against blocked records, replays, stale comparisons and changed metrics.
+
+Keep the 1110 reference and show the 1011 example with its one gain and one explicit conflict. It remains a rejected example. Never synthesize 1111, reset stalls or approve a candidate from multiple runs. Preserve strict violation, rollback, release and budget rules. One small offline test with a changed roster and that swap is sufficient. No extra measurements, oververification or reward hacking.

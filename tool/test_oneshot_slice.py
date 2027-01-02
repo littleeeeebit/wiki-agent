@@ -99,6 +99,29 @@ def test_the_merge_gate_is_pure_over_the_facts_it_is_given():
     assert "작업트리가" in oneshot_merge.ready(spec_, s, {**facts, "moved": "dirty"})
 
 
+def test_owner_notes_follow_the_active_slice_and_run(tmp_path, monkeypatch):
+    from main import channels
+
+    monkeypatch.setenv("WIKI_ONESHOT_PLANS", str(tmp_path))
+    monkeypatch.setattr(channels, "repo_for", lambda repo: tmp_path / "checkout")
+    write(tmp_path, "budget/first/S1.md", "walking-note")
+    write(tmp_path, "budget/first/S2.md", "month-note")
+    state = dict(run="first", design=sheet.parsed(SLICE_PLAN), profile=PROFILE, stack=STACK,
+                 slices=SLICES["slices"], active_slice="S1")
+    case = dict(repo="budget", requirements=REQS, oneshot=state)
+    turn = SimpleNamespace()
+    shared = oneshot_build.scoped_turn("tests", state, "test", case, turn=turn)
+    assert (shared + turn.plan_notes).count(oneshot.METHOD_GUIDANCE["tests"]) == 1
+    assert "walking-note" not in shared and turn.plan_notes.count("walking-note") == 1
+    assert "month-note" not in turn.plan_notes and str(tmp_path) not in turn.plan_notes
+    state["active_slice"] = "S2"
+    for prompt in (oneshot_build.scoped_turn("build", state, "build", case),
+                   oneshot_review.review_text(case, "head", "diff")):
+        assert prompt.count("month-note") == 1 and "walking-note" not in prompt
+    state["run"] = "second"
+    assert "month-note" not in oneshot_review.review_text(case, "head", "diff")
+
+
 def test_the_slice_plan_is_checked_and_stored_in_dependency_order():
     design = sheet.parsed(SLICE_PLAN)
     sheet.checked(design, REQS, GLOSSARY, PROFILE)
@@ -598,6 +621,26 @@ def test_publishing_a_verifying_slice_starts_its_measurement_on_its_head(sliced)
     assert not oneshot_slice.find(spec(), "S2").get("working")
 
 
+def test_unchanged_verifying_slice_without_pr_or_reusable_measurement_still_measures(sliced):
+    from main import oneshot_publish
+
+    m = mergeable(sliced, "S2", 87, pr=None, review=None)
+    save_slice("budget", m.sid, slice_base=m.head, stage="measure", working="publish")
+    with oneshot_slice.at(m.sid), patch.object(oneshot_publish, "published", side_effect=AssertionError), \
+            patch("main.oneshot_measure.start") as start, patch.object(oneshot_review, "begin", side_effect=AssertionError):
+        current = oneshot_spec.spec_of("budget")
+        assert oneshot_publish._already_landed(current)
+        oneshot_publish.publish("budget")
+        start.assert_called_once()
+        assert start.call_args.args[1].head == m.head
+        assert not oneshot_slice.current(oneshot_spec.spec_of("budget")).get("measures")
+        oneshot_spec.saved("budget", oneshot={"working": "publish", "dev_ui_repair": {"source": "dev_ui"}})
+        with patch.object(oneshot_publish.work, "notice") as notice:
+            oneshot_publish.publish("budget")
+            assert "변경 없음" in notice.call_args.args[0]
+            start.assert_called_once()
+
+
 def test_preliminary_approval_cannot_ready_an_existing_slice_pr(sliced):
     m = mergeable(sliced, review=None)
     sliced.prs[m.number]["draft"] = True
@@ -687,6 +730,20 @@ def test_an_already_merged_pull_request_is_recorded_once_and_never_merged_twice(
         oneshot_build.reconcile("budget")
     s3 = oneshot_slice.find(spec(), "S3")
     assert s3["status"] == "merged" and s3["merge"]["how"] == "human"
+
+
+@pytest.mark.parametrize("stage", ["tests", "build"])
+def test_restart_recovers_only_the_active_slice_between_turns(sliced, stage):
+    save_slice("budget", "S1", stage=stage, working=None, stopped=None)
+    before = o()
+    oneshot_spec.recover()
+    after = o()
+    assert oneshot_slice.current(spec())["stopped"]["reason"] == "restart"
+    assert not after.get("stopped") and after["spend"] == before["spend"]
+    assert after["slices"][1:] == before["slices"][1:]
+    assert oneshot_spec.view(spec())["switchable"]
+    oneshot_spec.recover()
+    assert o() == after
 
 
 def test_restart_charges_and_stops_a_running_slice_and_settles_a_slice_left_merging(sliced):
@@ -792,6 +849,11 @@ def test_slice_report_matches_the_worktree_prompt_and_handoff_without_changing_t
     gate, owned = [{"item": item, "pass": True} for item in expected]
     other = {"item": global_done[2], "pass": True}
     assert not submit([gate, owned])
+    short = {**owned, "item": owned["item"].partition(":")[0], "evidence": "pytest test_api.py"}
+    assert not submit([gate, short])
+    for invalid in ({**short, "pass": False}, {**short, "evidence": " "},
+                    {**short, "item": other["item"].partition(":")[0]}, {**short, "item": owned["item"] + "!"}):
+        assert isinstance(submit([gate, invalid]), ProtocolWhy)
     assert oneshot_build.reported(current, fenced("done-report", [gate, owned]) * 2)
     for invalid in ([gate], [gate, gate], [gate, other], [gate, owned, other],
                     [gate, {**owned, "pass": False}], [dict(gate, item="previous gate"), owned]):
@@ -923,6 +985,7 @@ def test_preflight_distinguishes_pinned_measurement_from_a_pass_or_future_assign
     check = oneshot_build.probe(sliced.tree, Turn(), current)
     assert check["allocation"]["S2"] == ["T1", "T2"]
     assert check["failed"] == [] and check["after_measure"] == {"T1": "compare_runs"}
+    assert check["passed"] == [] and check["serve_check"] == "not_run"
     assert "실측 후 검사 T1" in preflight.summary(check)
     assert "compare_runs" in preflight.redirect(check, {"target": "T1"})
     assert "outside this slice" in preflight.redirect(check, {"target": "T1 T2"})

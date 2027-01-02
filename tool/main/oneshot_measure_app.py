@@ -86,6 +86,8 @@ def app_of(value) -> dict:
 
     if not isinstance(value, dict):
         raise ValueError("`app` 는 run 과 health 를 담은 객체다 — 주인이 설치해서 쓰는 PC 프로그램을 띄운다")
+    if "build" in value and (not isinstance(value["build"], str) or not oneshot_build.chained(value["build"])):
+        raise ValueError(f"`app.build` 는 `app.run.folder` 를 만드는 명령이고, {oneshot_build.CHAIN}")
     run = oneshot_desktop.run_of(value.get("run"), "app")
     if any(k.upper() == MODE for k in run["env"]):
         raise ValueError(f"`app.run.env` 는 `{MODE}` 를 정하지 않는다 — 서버가 auto 나 owner 로 넘긴다")
@@ -100,15 +102,18 @@ def folder(spec: dict) -> Path:
 
 def started(spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
             passed: dict | None = None, holder=None, root: Path | None = None, *, desktop, data_dir: Path | None = None,
-            quiet: bool | None = None):
+            quiet: bool | None = None, probe_hash: str | None = None):
     """What the measurement runs, started for the block, which gets the frozen build or `None`: the PC program in
     a run that builds one (`owner` starting the build the server's own measurement `passed`), else the backend.
     Only real PC episodes and owner rounds appear on the interactive desktop.
     The GPU lease holder (`gpu_queue.launched`) receives the root and the end proof."""
 
+    oneshot_spec.exclusions.verify(tree, spec)
+    oneshot_spec.exclusions.check(spec.get("oneshot") or {}, plan, "실행 계획")
     if "app" in plan:
         return running(desktop, spec, plan, tree, env, halt, log, hide, mode, passed, holder, root, data_dir=data_dir,
-                       **({"quiet": quiet} if quiet is not None else {}))
+                       **({"quiet": quiet} if quiet is not None else {}),
+                       **({"probe_hash": probe_hash} if probe_hash else {}))
     looks = (root or folder(spec)) / "looks" if os.name == "nt" and (mode == "auto" or quiet) else None
     return served(oneshot_build.run_as(plan["serve"]["command"], spec["oneshot"], tree), tree, env,
                   plan["serve"]["health"], plan["serve"]["seconds"], halt, log, hide, holder, looks)
@@ -425,7 +430,7 @@ def desktop_build(tree: Path, app: dict, root: Path, mode: str, passed: dict | N
     return oneshot_desktop.frozen(tree, target, into)
 
 
-def desktop_command(spec, plan, build, root, data_dir, env, mode):
+def desktop_command(spec, plan, build, root, data_dir, env, mode, *, probe_hash=None):
     data = data_dir or root / "data"
     data.mkdir(parents=True, exist_ok=True)
     launch, copy = build["launch"], Path(build["folder"])
@@ -433,13 +438,15 @@ def desktop_command(spec, plan, build, root, data_dir, env, mode):
     argv = [str(copy / launch["program"]), *(oneshot_desktop.expand(a, data, shared) for a in launch["args"])]
     extra = environment(spec, plan, {k: oneshot_desktop.expand(v, data, shared) for k, v in launch["env"].items()},
                         env, mode)
+    if mode == "dev" and probe_hash:
+        extra["ONESHOT_DEV_LOCK_HASH"] = probe_hash
     return data, argv, copy / launch["cwd"], extra
 
 
 @contextmanager
 def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: Path, hide: dict, mode: str,
             passed: dict | None = None, holder=None, root: Path | None = None, *, data_dir: Path | None = None,
-            quiet: bool | None = None):
+            quiet: bool | None = None, probe_hash: str | None = None):
     """The frozen program started with the measurement's environment and answering `health` with 200 from a
     socket its job holds, for the block, which gets the frozen build; `ValueError` with the end of its log when it
     exits or does not answer in time. `auto` freezes the built HEAD's copy anew; `owner` starts the copy the
@@ -460,7 +467,7 @@ def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: P
         raise ValueError(f"`{app['health']}` 에 이미 다른 프로그램이 답한다 — 그 프로그램을 끄거나 `app.health` 의 포트를 바꾼다")
     root = root or folder(spec)
     build = desktop_build(tree, app, root, mode, passed)
-    data, argv, cwd, extra = desktop_command(spec, plan, build, root, data_dir, env, mode)
+    data, argv, cwd, extra = desktop_command(spec, plan, build, root, data_dir, env, mode, probe_hash=probe_hash)
     (root / "looks").mkdir(exist_ok=True)
     output, look = Captured(hide), None   # the program's output stays in memory until it is masked
 
@@ -508,8 +515,11 @@ def running(desktop, spec: dict, plan: dict, tree: Path, env: dict, halt, log: P
                         if vouched(pids, app["health"], status=True):   # the 200 and its process, one connection
                             break
                     if time.monotonic() > deadline:
+                        from . import oneshot_startup_timeout
+                        tail = output.text()[-1500:].strip() or "(출력 없음)"
+                        detail = oneshot_startup_timeout.observe(data, halt.started, job, (tree, build["folder"]), hide)
                         raise ValueError(f"PC 프로그램이 {app['seconds']}초 안에 `{app['health']}` 에 200 으로 답하지 "
-                                         f"않았다 — {output.text()[-1500:].strip() or '(출력 없음)'}")
+                                         f"않았다 — {tail}{detail}")
                     time.sleep(1)
                 for _ in range(10):   # a program up keeps its state file: a moment to write it, never an excuse
                     if not (why := oneshot_state.problem(data)):

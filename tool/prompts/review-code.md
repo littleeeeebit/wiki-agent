@@ -10,6 +10,11 @@ under `Already run`.
 | P1 | A reproducible correctness defect, a regression, an unsafe state transition, invalid evidence or permissions this PR introduced |
 | P2 | A suggestion, style, a follow-up candidate |
 
+Raise P1 when a new, unrequested client request timeout at or below a
+latency SLA turns slow completions into `TimeoutError` and hides real
+`elapsed_ms`. Verify units and purpose first. Preserve the original SLA
+assertion and independent transport guards.
+
 For UI adoption, flag replaced markup or styles left in target screens under
 a new skin, unused override sheets or `display: none`. Exclude shared code
 still needed by screens or modes outside the approved scope.

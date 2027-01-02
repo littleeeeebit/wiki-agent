@@ -93,8 +93,11 @@ export const PHASE_LABELS: Record<LivePhaseKind, string> = {
 }
 
 export const REASON_LABELS: Record<string, string> = {
-  unknown_profile: '첫 실행이라 혼자 안전하게 측정하며 기다리는 중',
+  unknown_profile: 'GPU를 단독으로 사용할 차례를 기다리는 중',
+  serial_wait: '단독 실행 작업이 끝나기를 기다리는 중',
+  queue_order: '앞 작업이 시작되기를 기다리는 중',
   busy_device: '다른 GPU 작업이 끝나기를 기다리는 중',
+  low_cpu: 'CPU 코어가 비기를 기다리는 중',
   low_ram: '남는 RAM 메모리를 기다리는 중',
   low_vram: '남는 GPU 메모리를 기다리는 중',
   shared_port: '같은 포트를 쓰는 작업이 끝나기를 기다리는 중',

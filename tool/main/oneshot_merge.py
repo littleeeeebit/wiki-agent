@@ -66,6 +66,15 @@ def identity(s: dict, head: str, facts: dict) -> str:
     return ""
 
 
+def needs_full_gate(o: dict, candidate: str) -> bool:
+    """Read the slice's evidence before the lane view projects it to just the command."""
+    gate = o.get("gate")
+    if o.get("review_head") or not gate or o.get("full_gate_head") == candidate:
+        return False
+    return not (isinstance(gate, dict) and gate.get("head") == candidate
+                and gate.get("passed") is True and gate.get("tier") != "fast")
+
+
 def gated(s: dict, head: str, facts: dict) -> str:
     """The scoped gate passed on that head with the slice's pinned cases and the main regression checks, the
     slice's smoke stages ran there, and — when the slice measures — the owner approved a measurement of that head."""
@@ -73,7 +82,7 @@ def gated(s: dict, head: str, facts: dict) -> str:
     if s.get("review_head"):
         return "리뷰용 검사 뒤 전체 게이트를 통과해야 한다"
     gate = s.get("gate") if isinstance(s.get("gate"), dict) else {}
-    if gate.get("head") != head or not gate.get("passed"):
+    if gate.get("head") != head or gate.get("passed") is not True or gate.get("tier") == "fast":
         return "이 HEAD 의 게이트 통과 기록이 없다"
     reg = s.get("regression") or {}
     if reg.get("head") != head or not reg.get("ok"):

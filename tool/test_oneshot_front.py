@@ -5,6 +5,7 @@ are stand-ins; Git, the project's interpreter and Playwright run for real.
 """
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -211,6 +212,49 @@ def test_a_never_feature_shown_on_a_screen_is_refused():
 
 
 # -- S6 the turn and its shots ---------------------------------------------------------------
+
+def test_android_preview_runs_local_wrappers_in_each_link_and_keeps_path_tools(tmp_path):
+    folder = tmp_path / "owner's preview"
+    project = folder / "project-android"
+    wrapper = "gradlew.bat" if os.name == "nt" else "gradlew"
+    command = f'{wrapper} --no-daemon testDebugUnitTest && flutter test "a && b" &&  android/{wrapper} test'
+    preview = {"command": command, "files": {wrapper: "", f"android/{wrapper}": ""}, "screens": {}}
+    spec = {"worktree": tmp_path, "oneshot": {"profile": {"device": "galaxy-s21"}}}
+    with patch.object(front, "unpacked"), patch.object(front.oneshot_android, "build_env", return_value={}), \
+            patch.object(specs, "gate", return_value=(0, "", "")) as gate:
+        front.photographed(spec, "android", preview, folder)
+    first, second = "./gradlew", "android/gradlew"
+    if os.name == "nt":
+        first, second = ("& " + oneshot_build.literal(str((project / name).resolve())) for name in preview["files"])
+    assert gate.call_args.args[:2] == (
+        f'{first} --no-daemon testDebugUnitTest && flutter test "a && b" &&  {second} test', project)
+
+
+def test_android_preview_refuses_a_command_outside_the_project(tmp_path):
+    (tmp_path / "gradlew").touch()
+    spec = {"worktree": tmp_path, "oneshot": {"profile": {"device": "galaxy-s21"}}}
+    preview = {"command": "flutter test && ../gradlew test", "files": {}, "screens": {}}
+    with patch.object(front, "unpacked"), patch.object(front.oneshot_android, "build_env", return_value={}), \
+            patch.object(specs, "gate", return_value=(0, "", "")) as gate, pytest.raises(ValueError, match="프로젝트 밖"):
+        front.photographed(spec, "android", preview, tmp_path)
+    gate.assert_not_called()
+
+
+def test_desktop_preview_still_runs_the_resolved_tool(tmp_path):
+    spec = {"worktree": tmp_path, "oneshot": {"profile": {"window": "1280x800"}}}
+    preview = {"command": "npm run preview", "files": {}, "screens": {}}
+    with patch.object(front, "unpacked"), patch.object(oneshot_build, "run_as", return_value="resolved") as resolve, \
+            patch.object(front, "on_desktop", return_value=(0, "", "")) as desktop:
+        front.photographed(spec, "desktop", preview, tmp_path)
+    resolve.assert_called_once_with(preview["command"], spec["oneshot"], tmp_path / "project-desktop")
+    desktop.assert_called_once_with(spec, "resolved", tmp_path / "project-desktop")
+
+
+def test_android_png_guidance_in_both_frontend_prompts():
+    for kind in ("android", "kinds"):
+        prompt = oneshot.prompt("frontend", kind)
+        assert "compress(Bitmap.CompressFormat.PNG, 100, out)" in prompt and "javax.imageio.ImageIO" in prompt
+
 
 def test_a_clean_design_is_shot_and_shown_as_the_r2_sheet(boarded):
     designed(boarded)

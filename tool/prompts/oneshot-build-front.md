@@ -18,6 +18,44 @@ items and concrete blockers explicitly and escalate before claiming success.
 For an owner-requested external skill, consult its documentation as a reference
 inside the worktree if permitted. Respect protected paths and report any limit.
 
+Keep loading or live progress visible while a slow call runs. Never
+turn a latency SLA into a short request timeout with `AbortSignal.timeout`,
+`fetch`, IPC, Tauri or a `ViewModel` unless the owner explicitly
+requires a cutoff. For latest-wins input, cancel the previous
+`AbortController` or coroutine `Job` when a new request supersedes it.
+Record full `elapsed_ms` on completion and check sequence and freshness
+before displaying results. Discard stale output.
+
+## Consumer craft & motion
+
+- Lead with the core task or open-ended input. Keep examples, presets and
+  quick fills quiet and optional so newcomers never see them as the only choices.
+  Give each intent one home. Merge competing controls even when labels differ.
+- Improve the reference while preserving approved capabilities and decisions.
+  Frame the focus with scale, tonal warmth, alignment and intentional negative
+  space. Rebalance accidental voids. Carry the brand title, shell, header
+  rhythm and type across sibling screens on each platform.
+- Declare elevation once. Use tonal layers, a soft offset shadow or a hairline.
+  Avoid nested cards. Never stack a 1dp/1px border under a shadow or draw the
+  same wireframe box around every chip, input, button and row.
+- Pair editorial display titles with a clean UI sans. Establish hierarchy with
+  size, weight and muted opacity together. Align counts and check label fit.
+- Draw purposeful vector icons and domain-specific empty states with a clear
+  next action. Avoid emoji icons and blank grey placeholders. Use real imagery
+  or typeset each item's title and creator or state with distinctive details.
+  Never recycle generic clipart stamps across book covers or thumbnails.
+- Use Apple/Emil motion. On pointer-down press to scale 0.97 in 100–160ms.
+  Use critically damped springs (damping=1.0, ~0.8 only for momentum swipes)
+  and interruptible velocity handoff for drags, cards and sheets. Keep hover
+  feedback responsive. Use directional gradient shimmer for layout-matched
+  skeletons, never flat opacity blinking. Show step progress for real work.
+  Respect reduced motion and settle deterministically for look captures.
+- Use natural consumer language. Keep backend pipeline jargon and raw module
+  or API IDs out of visible copy.
+- Use density-independent sizing (dp/sp for native touch layouts, logical units
+  on desktop). Account for system bars and window insets. Keep 48dp touch
+  targets reachable and footers visible at every supported DPI.
+
 <!-- for: webapp -->
 The design is committed in this worktree: `docs/design/frontend.md`, with the
 mock pages under `docs/design/mock/` and their screenshots under
@@ -30,8 +68,9 @@ mock sources under `docs/design/mock/` and their pictures under
 chosen palette, features and the owner's frequency map:
 <!-- for: kinds -->
 The design is committed in this worktree: `docs/design/screens.md`, grouped by
-kind, with each kind's mock sources under `docs/design/mock/<kind>/` and
-their pictures under `docs/design/shots/`. The chosen palette, type scale and
+kind, with adopted HTML mockups under `docs/design/mock/` (legacy previews
+use `docs/design/mock/<kind>/`) and pictures under `docs/design/shots/`.
+The chosen palette, type scale and
 spacing, which every kind shares, then each kind's approved screens, states,
 features and the owner's frequency map for those features:
 <!-- for: all -->

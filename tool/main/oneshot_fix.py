@@ -7,8 +7,9 @@ import time
 from pathlib import Path, PurePosixPath
 
 from common import indexes, worktree_home
+from common.source_paths import is_test_path as _is_test_path, word_tokens as _word_tokens
 
-from . import oneshot_measure_scope, oneshot_slice
+from . import oneshot_exclusions as exclusions, oneshot_measure_scope, oneshot_slice
 from .oneshot_measurement_evidence import is_no_change_merge
 from .oneshot_refusal import blocking_indices
 
@@ -52,24 +53,8 @@ def patterns(sh, tree, row):
     return [pattern for stage in plan["smoke"]["stages"] if stage["id"] in stages for pattern in stage["owns"]]
 
 
-def _word_tokens(text: str) -> list[str]:
-    parts = re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z][a-z]|$)", text)
-    return [p.casefold() for p in parts if p]
-
-
 def _has_seq(tokens: list[str], seq: list[str]) -> bool:
     return bool(seq) and any(tokens[i:i + len(seq)] == seq for i in range(len(tokens) - len(seq) + 1))
-
-
-_TEST_WORDS = frozenset({"test", "tests", "spec", "specs"})
-
-
-def _is_test_path(name: str) -> bool:
-    file = PurePosixPath(name)
-    if any(tok in _TEST_WORDS for seg in file.parts[:-1] for tok in _word_tokens(seg)):
-        return True
-    stem_tokens = _word_tokens(file.stem)
-    return bool(stem_tokens) and (stem_tokens[0] in _TEST_WORDS or stem_tokens[-1] in _TEST_WORDS)
 
 
 def _diff_name_status(sh, tree, commit: str) -> list[tuple[str, str]]:
@@ -179,7 +164,7 @@ def _case_files(s: dict) -> set[str]:
 def _shared_runner_files(s: dict) -> set[str]:
     """Runner/config files declared on a merged slice that later slices share when wiring new tests."""
     out = {str(n) for n in s.get("runner_config") or [] if n}
-    runner = f"{s.get('runner') or ''} {s.get('review_runner') or ''}"
+    runner = " ".join(s.get(k) or "" for k in ("runner", "review_runner", "after_measure_runner", "case_runner"))
     mapped = _case_files(s)
     for name in s.get("contract") or []:
         if name and ((runner and name in runner) or (name not in mapped and oneshot_slice.is_build_config(name))):
@@ -220,13 +205,6 @@ def failures(text):
     return "\n".join(kept)
 
 
-def _drop_locally_touched(hits, owners, local, changed_slices):
-    locally_touched = {sid for name in local for sid in owners.get(name, ())}
-    for sid in list(hits):
-        if sid in locally_touched and sid not in changed_slices:
-            del hits[sid]
-
-
 def _text_mentions(text, name):
     return name in text and bool(re.search(r"(?<![\w./-])" + re.escape(name) + r"(?![\w/-])", text))
 
@@ -236,7 +214,7 @@ def _diagnosis_ids(text):
             for key in re.findall(r"(?<![a-zA-Z0-9_])[RMP][1-9]\d*(?![a-zA-Z0-9_])", line)}
 
 
-def implicated(spec, owners, text, changed, *, local_edits=()):
+def implicated(spec, owners, text, local_edits=()):
     """Exact references only. A requirement also served by this slice is not an upstream diagnosis.
     Files modified by the active slice itself (`local_edits`) cannot implicate an already-merged slice."""
     active = oneshot_slice.current(spec)
@@ -247,18 +225,13 @@ def implicated(spec, owners, text, changed, *, local_edits=()):
     hits = {s["id"]: sorted(matched) for s in oneshot_slice.merged(spec)
             if (matched := ids.intersection(s["requirements"] + s["modules"]))}
     text = text.replace("\\", "/")
-    changed_slices = set()
     for name, slices in owners.items():
-        if name in active_contracts:
-            continue
-        if name in changed:
+        if name not in active_contracts and _text_mentions(text, name):
             for sid in slices:
                 hits.setdefault(sid, []).append(name)
-                changed_slices.add(sid)
-        elif name not in local and _text_mentions(text, name):
-            for sid in slices:
-                hits.setdefault(sid, []).append(name)
-    _drop_locally_touched(hits, owners, local, changed_slices)
+    for name in local:
+        for sid in owners.get(name, ()):
+            hits.pop(sid, None)
     if len(hits) > 1:
         raise ValueError(f"수정할 조각 하나와 해당 경로를 지정하세요 — {hits}")
     return hits
@@ -321,13 +294,14 @@ def record(spec, repo_path, main, target, source, evidence, locations, paused_he
                worktree=str(worktree_home(repo_path) / branch), base=main, slice_base=main,
                tests_head=main, stage="build", working="cut", status="active",
                implicated_by={"worker": source, "locations": locations, "text": evidence},
-               gate={"command": target["gate"]["command"], "passed": False})
-    for key in ("contract", "cases", "runner", "review_cases", "runner_config", "runner_root", "tests"):
+               gate={"command": oneshot_slice.gate_command(target["gate"]), "passed": False})
+    for key in ("contract", "cases", "runner", "review_cases", "runner_config", "runner_root",
+                "after_measure_runner", "case_runner", "tests"):
         if key in target:
             fix[key] = target[key]
     # The target owns its cases. Its old selector can predate regressions already on main.
     suite = oneshot_slice.merged_runner(spec)
-    if suite and suite["review_runner"]:
+    if suite and (suite["review_runner"] or suite["after_measure_runner"]):
         gate = suite.pop("gate")
         fix.update(suite, gate={"command": gate, "passed": False})
         fix["contract"] = list(dict.fromkeys([*fix["contract"], *suite["runner_config"]]))
@@ -417,10 +391,22 @@ def _outside_unlocked_contracts(fix: dict, changed) -> list[str] | None:
     return sorted(name for name in changed if PurePosixPath(str(name).replace("\\", "/")).as_posix() not in unlocked)
 
 
+def _without_approved_producer(sh, path, fix, changed):
+    if approved := fix.get("plan_commit"):
+        # Only the producer's exact revision is inherited. Keep the fix's earlier edits in scope.
+        rev, name = approved["head"], approved["path"]
+        if (sh(["git", "merge-base", "--is-ancestor", rev, "HEAD"], path, 30).returncode
+                or sh(["git", "diff", "--quiet", rev, "--", ":(literal)" + name], path, 30).returncode):
+            raise ValueError(f"승인한 빌드 커밋과 파일이 다릅니다 — {name}")
+        changed = [p for p in changed if p != name]
+    return changed
+
+
 def scope(sh, path, spec, changed):
     fix = oneshot_slice.current(spec)
     if (outside := _outside_unlocked_contracts(fix, changed)) is not None:
         return outside
+    changed = _without_approved_producer(sh, path, fix, changed)
     owners = ownership(sh, path, spec)
     target = oneshot_slice.find(spec, fix["slice"])
     globs = patterns(sh, path, target)
@@ -459,7 +445,7 @@ def _restore_hook_indexes(sh, path, target=""):
             sh(["git", "checkout", "--", name], path, 60)
 
 
-def checkout(sh, repo_path, s, *, allow_merge_head=None):
+def checkout(sh, repo_path, s, *, allow_merge_head=None, allow_dirty=False):
     path = Path(s["worktree"])
     if Path(git(sh, path, "rev-parse", "--show-toplevel")).resolve() != path.resolve() or (
             Path(git(sh, path, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
@@ -471,11 +457,44 @@ def checkout(sh, repo_path, s, *, allow_merge_head=None):
     if allow_merge_head is None:
         if mh:
             raise ValueError(f"진행 중인 병합을 먼저 마무리하세요 — {path} (MERGE_HEAD {mh[:12]})")
-        if dirty := _dirty_lines(sh, path):
+        if not allow_dirty and (dirty := _dirty_lines(sh, path)):
             raise ValueError(f"커밋하지 않은 변경을 확인하세요 — {path}\n" + "\n".join(dirty))
     elif mh and mh != allow_merge_head:
         raise ValueError(f"진행 중인 병합 대상이 현재 main 과 다릅니다 — {mh[:12]} ≠ {allow_merge_head[:12]}")
     return git(sh, path, "rev-parse", "HEAD")
+
+
+def _check_producer_file(sh, tree, spec, fix, rev, parent, name):
+    # Compare the entire delta, including deletions, renames and file modes.
+    delta = git(sh, tree, "diff", "--raw", "--no-renames", "-z", parent, rev).split("\0")
+    target = oneshot_slice.find(spec, fix["slice"])
+    plan = _load_plan_for_fix(sh, tree, target, fix) or {}
+    owns = [p for c in plan.get("chapters", []) if c.get("episode") == fix["episode_from"] for p in c.get("owns", [])]
+    if (delta[1:] != [name, ""] or not delta[0].startswith(":100644 100644 ") or not delta[0].endswith(" M")
+            or name.startswith((".wiki/", "docs/", ".github/", "scripts/")) or _is_test_path(name)
+            or oneshot_slice.is_build_config(name)
+            or any(name in (row.get(k) or []) for row in oneshot_slice.lanes(spec["oneshot"]) for k in ("contract", "runner_config"))
+            or not any(PurePosixPath(name).full_match(p) for p in owns)
+            or sh(["git", "diff", "--quiet", fix["slice_base"], parent, "--", ":(literal)" + name], tree, 30).returncode):
+        raise ValueError(f"승인한 에피소드의 기존 소스 파일 하나만 통합할 수 있습니다 — {name}")
+    if spec["oneshot"].get("source_exclusions"):
+        exclusions.active_design(spec)
+        exclusions.check(spec["oneshot"], [name, git(sh, tree, "show", f"{rev}:{name}")], "승인한 빌드 커밋")
+
+
+def integrate_plan(sh, repo_path, spec, approved):
+    """Fast-forward just the approved chapter source. A retry after Git advanced is idempotent."""
+    fix = oneshot_slice.current(spec)
+    tree = Path(fix["worktree"])
+    rev, parent, name = approved["head"], approved["parent"], approved["path"]
+    current = checkout(sh, repo_path, fix)
+    if current not in (parent, rev) or git(sh, tree, "show", "-s", "--format=%H %P", rev) != f"{rev} {parent}":
+        raise ValueError("실측한 HEAD의 직계 자식 커밋 한 개만 통합할 수 있습니다.")
+    _check_producer_file(sh, tree, spec, fix, rev, parent, name)
+    if current != rev:
+        git(sh, tree, "merge", "--ff-only", "--no-autostash", rev)
+        if checkout(sh, repo_path, fix) != rev:
+            raise ValueError("통합 후 작업트리가 승인한 커밋과 다릅니다.")
 
 
 def prepare_conflict_merge(sh, repo_path, paused, fix):
@@ -513,6 +532,8 @@ def _resume_repair(paused, before, now):
     if pending := paused.get("pending_review_findings"):
         return "review", pending
     reason = paused.get("fix")
+    if reason == "full_gate":
+        return reason, None
     if reason == "review":
         last = next((r for r in reversed(paused.get("reviews") or []) if r.get("verdict") == "refuse"), None)
         if last and before == last.get("head"):
@@ -570,4 +591,4 @@ def integrate(sh, repo_path, paused, fix):
             "working": None if stop else stage, "stopped": stop, "review": None, "review_head": None,
             "smoke": None, "regression": None,
             "fix": keep_fix, "pending_review_findings": pending, "episode_from": None,
-            "gate": (paused.get("gate") or {}).get("command", "")}
+            "gate": oneshot_slice.gate_command(paused.get("gate"))}

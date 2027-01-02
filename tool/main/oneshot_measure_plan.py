@@ -18,8 +18,9 @@ from common import masked
 from . import (oneshot_build, oneshot_chapter_engine, oneshot_listening, oneshot_measure_app as product,
                oneshot_needs, oneshot_profile, oneshot_slice)
 from .oneshot_measurement_evidence import plan_revision
+from . import oneshot_exclusions as exclusions
 from .oneshot_contract import AD_SCENARIOS, ad_inspections
-from .oneshot_kept import DEV_ENV, LISTEN, committed, input_report, label_of, launched, plain, strict
+from .oneshot_kept import DEV_ENV, LISTEN, cleaned, committed, input_report, label_of, launched, plain, strict
 
 PLAN = ".wiki/measure.json"
 IID = re.compile(r"M[1-9]\d*")
@@ -27,7 +28,8 @@ MID = re.compile(r"[a-z][a-z0-9_]{0,40}")
 MAX_TEXT = 2_000   # an input's typed value and the owner's note
 OPS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge, "==": operator.eq}
 MAX_MINUTES, MAX_SERVE_SECONDS = 240, 600   # `MAX_MINUTES`: one episode's hang guard, never a pass bound
-HEALTH = re.compile(r"http://(127\.0\.0\.1|localhost)(:\d{1,5})?(/\S*)?")
+HEALTH = re.compile(r"http://(?:127\.0\.0\.1|localhost)(?::(?P<port>[0-9]{1,5}))?(/\S*)?")
+DEV_UI_MODES = {"app": ["route", "embedded"], "serve": ["route"]}
 
 
 def step_problem(s, where: str) -> str:
@@ -237,7 +239,7 @@ def requires_dev_workbench(value, spec):
             for source in [value, *value.get("episodes", [])] for k in ("clips", "listen", "watch")))
 
 
-def workbench(value, spec, chapters, desktop):
+def workbench(value, spec, chapters, part):
     required = requires_dev_workbench(value, spec)
     if not required and "dev_ui" not in value:
         return {}
@@ -245,9 +247,11 @@ def workbench(value, spec, chapters, desktop):
     rows = chapters.get("chapters", [])
     if required and len(rows) < (2 if multi_stage(value) else 1):
         raise ValueError("다단계 실측에는 chapters와 dev_ui가 필요합니다. 각 단계를 별도로 선언하세요.")
-    if not isinstance(ui, dict) or ui.get("mode") != ("embedded" if desktop else "route"):
-        raise ValueError("dev_ui.mode는 PC에서 embedded, 웹에서 route입니다.")
-    check_route(ui, desktop)
+    modes = DEV_UI_MODES[part]
+    if not isinstance(ui, dict) or ui.get("mode") not in modes:
+        raise ValueError(f"{part} 계획의 dev_ui.mode는 {' 또는 '.join(modes)}입니다.")
+    if ui["mode"] == "route":
+        check_route(ui)
     skeleton = ui.get("skeleton")
     keys = {"stages", "artifacts", "feedback"}
     if not isinstance(skeleton, dict) or set(skeleton) != keys or not all(
@@ -473,25 +477,44 @@ def metric_bound(m: dict, where: str) -> dict:
     return bound
 
 
-def metrics_of(value: dict, allowed_reqs: set, allowed_calls: set, slice_: dict) -> tuple[list[dict], set]:
+def inherited_calls(spec: dict, path: Path, slice_: dict) -> dict[str, set]:
+    """Only the committed baseline can bind an out-of-slice design call to a particular metric."""
+    if not slice_ or not oneshot_slice.merged(spec):
+        return {}
+    try:
+        base = plan_revision(spec, slice_.get("slice_base"))
+        if not base or not (raw := committed(path, base, PLAN)):
+            return {}
+        known = outside_ids(spec["oneshot"].get("design") or {})
+        return {m["id"]: known.intersection(m["calls"]) for m in strict(raw.decode("utf-8"))["metrics"]
+                if isinstance(m.get("calls"), list)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return {}
+
+
+def metrics_of(value: dict, allowed_reqs: set, allowed_calls: set, spec: dict, path: Path) -> tuple[list[dict], set]:
     """`metrics` as the server judges them, and the outside calls their judgments cover."""
 
+    slice_, inherited = oneshot_slice.current(spec), None
     metrics, covered = [], set()
     for n, m in enumerate(value.get("metrics") or []):
         where = f"metrics[{n}]"
         if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not MID.fullmatch(m["id"]):
-            raise ValueError(f"{where}: `id` 는 소문자로 시작하는 짧은 이름이다 (live_delay_s)")
+            raise ValueError(f"{where}: `id` 전체가 `{MID.pattern}` 형식이어야 합니다 (예: live_delay_s).")
         if not isinstance(m.get("what"), str) or not m["what"].strip():
             raise ValueError(f"{where} {m['id']}: `what` 이 비었다")
         rq, cl = m.get("requirements"), m.get("calls", [])
         if not isinstance(rq, list) or not rq or not set(map(str, rq)) <= allowed_reqs:
             raise ValueError(f"{where} {m['id']}: `requirements` 는 이 값이 재는 요구 번호의 목록이다")
-        if not isinstance(cl, list) or not set(map(str, cl)) <= allowed_calls:
+        calls = set(map(str, cl)) if isinstance(cl, list) else set()
+        if calls - allowed_calls and inherited is None:
+            inherited = inherited_calls(spec, path, slice_)
+        if not isinstance(cl, list) or calls - allowed_calls - (inherited or {}).get(m["id"], set()):
             raise ValueError(f"{where} {m['id']}: `calls` 는 설계의 바깥 호출 번호(X1 …)의 목록이다")
         bound = metric_bound(m, where)
         if not isinstance(m.get("person", False), bool):
             raise ValueError(f"{where} {m['id']}: `person` 은 사람이 during 단계를 해야 잴 수 있으면 true 다")
-        covered |= set(map(str, cl))
+        covered |= calls
         metrics.append({"id": m["id"], "what": " ".join(m["what"].split()), "unit": str(m.get("unit") or ""),
                         "requirements": list(map(str, rq)), "calls": list(map(str, cl)), "pass": bound,
                         "person": m.get("person", False), "cost_tier": cost_tier(m)})
@@ -500,14 +523,20 @@ def metrics_of(value: dict, allowed_reqs: set, allowed_calls: set, slice_: dict)
     return metrics, covered
 
 
+def loopback_health(url) -> bool:
+    match = isinstance(url, str) and HEALTH.fullmatch(url)
+    return bool(match and 1 <= int(match["port"] or 80) <= 65535)
+
+
 def checked(value, spec: dict, path: Path) -> dict:
     """`.wiki/measure.json`, as the server runs it; `ValueError` says what is wrong, in the owner's words."""
 
     o = spec["oneshot"]
     if not isinstance(value, dict):
         raise ValueError(f"`{PLAN}` 는 serve(또는 app), measure, episodes, smoke, inputs, metrics 를 담은 객체다")
+    exclusions.check(o, value, PLAN)
     defaults = merged(resources(value, "resources"))
-    desktop = "desktop" in oneshot_profile.kinds_of(o)   # the program the owner installs, never a headless server
+    desktop = "desktop" in oneshot_profile.kinds_of(o)
     part = "app" if desktop else "serve"
     if ("serve" if desktop else "app") in value:
         raise ValueError("PC 앱을 만드는 실행의 실측은 `app` 으로 그 프로그램을 띄운다 — `serve` 는 적지 않는다" if desktop
@@ -518,8 +547,8 @@ def checked(value, spec: dict, path: Path) -> dict:
     elif not isinstance(serve, dict) or not isinstance(serve.get("command"), str) \
             or not oneshot_build.chained(serve["command"]):
         raise ValueError(f"`serve.command` 는 백엔드를 화면 없이 띄우고 계속 도는 명령이고, {oneshot_build.CHAIN}")
-    if not isinstance(serve.get("health"), str) or not HEALTH.fullmatch(serve["health"]):
-        raise ValueError(f"`{part}.health` 는 떠 있는 {'프로그램' if desktop else '백엔드'}가 200 으로 답하는 "
+    if not loopback_health(serve.get("health")):
+        raise ValueError(f"`{part}.health` 는 실행한 {'프로그램이' if desktop else '백엔드가'} 200 으로 답하는 "
                          "http://127.0.0.1:포트/경로 주소다")
     seconds = serve.get("seconds", 120)
     if not isinstance(seconds, int) or isinstance(seconds, bool) or not 5 <= seconds <= MAX_SERVE_SECONDS:
@@ -527,19 +556,21 @@ def checked(value, spec: dict, path: Path) -> dict:
     launch_resources = merged(defaults, resources(serve, f"{part}.resources"))
     command = measure.get("command") if isinstance(measure, dict) else None
     check_command(command, "measure.command")
-    started = measure["command"].replace("{out}", "x") if desktop else f"{serve['command']} && {measure['command'].replace('{out}', 'x')}"
+    action = "build" if desktop else "command"
+    launch_command = serve.get(action, "").strip()
+    started = " && ".join(filter(None, (launch_command, command.replace("{out}", "x"))))
     if (tools := oneshot_build.tools(o)) is not None and (bad := oneshot_build.undeclared(path, started, tools)):
         raise ValueError(f"확정한 도구도 작업트리 안의 파일도 아닌 프로그램을 부른다: {', '.join(bad)}")
-    for part in ("inputs", "during", "metrics"):
-        if not isinstance(value.get(part) or [], list):
-            raise ValueError(f"`{part}` 는 목록이다")
+    for field in ("inputs", "during", "metrics"):
+        if not isinstance(value.get(field) or [], list):
+            raise ValueError(f"`{field}` 는 목록이다")
     inputs = inputs_of(value, spec, o)
     during, serving = during_of(value)
     allowed_reqs, allowed_design, slice_design, slice_ = slice_scope(spec, o)
     allowed_calls = outside_ids(allowed_design)
     allowed_basis = allowed_reqs | {str(a["id"]) for a in allowed_design.get("assumptions") or []}
     required_calls = outside_ids(slice_design)
-    metrics, covered = metrics_of(value, allowed_reqs, allowed_calls, slice_)
+    metrics, covered = metrics_of(value, allowed_reqs, allowed_calls, spec, path)
     person = {m["id"] for m in metrics if m["person"]}
     if stray := sorted({i for ids in serving for i in ids} - person):
         raise ValueError(f"during 단계가 적은 측정값 {', '.join(stray)} 은 person: true 인 측정값이 아니다")
@@ -553,6 +584,10 @@ def checked(value, spec: dict, path: Path) -> dict:
     declared_episodes = value.get("episodes") or []
     if metrics or not no_measure(slice_):
         episodes = episodes_of(value.get("episodes"), [m["id"] for m in metrics])
+        # Keep resources, listen overrides and retry references paired with their declarations.
+        if any(e["tier"] == "replay" for e in episodes):
+            episodes.sort(key=lambda e: e["tier"] != "replay")
+            declared_episodes = sorted(declared_episodes, key=lambda e: e.get("tier") != "replay")
     elif declared_episodes:
         raise ValueError("측정값이 없는 조각의 `episodes` 는 비운다 — `metrics` 가 비면 재는 에피소드도 없다")
     else:
@@ -561,7 +596,7 @@ def checked(value, spec: dict, path: Path) -> dict:
         raise ValueError("실측 후 계약 검사에 필요한 에피소드가 없다: " + ", ".join(sorted(missing)))
     if reserved := sorted({n["env"] for _, n in oneshot_needs.secret_needs(spec)
                            if n["env"].upper() in (*DEV_ENV, "ONESHOT_DEV_LOCK_HASH", product.MODE, product.EPISODE, "ONESHOT_EVIDENCE_DIR",
-                                                   "ONESHOT_EVIDENCE_HEAD", "ONESHOT_INSPECTION", "ONESHOT_FOCUS_CASES",
+                                                   "ONESHOT_EVIDENCE_HEAD", "ONESHOT_CONTRACT_PINS", "ONESHOT_INSPECTION", "ONESHOT_FOCUS_CASES",
                                                    "ONESHOT_CHAPTER_ID", "ONESHOT_STAGE_IN", "ONESHOT_STAGE_OUT",
                                                    "ONESHOT_STAGE_CACHE_DIR", "ONESHOT_SHARED_RUNTIME")}):
         raise ValueError(f"디자인의 비밀 값 이름 `{reserved[0]}` 는 실측이 스크립트와 프로그램에 넘기는 이름이다 — 디자인에서 "
@@ -570,12 +605,15 @@ def checked(value, spec: dict, path: Path) -> dict:
                                      oneshot_needs.secret_needs(spec)}) & {k.upper() for k in run["env"]})):
         raise ValueError(f"`app.run.env` 의 `{clash[0]}` 는 입력값이나 비밀값의 이름이다 — 실행 설정(`{{data}}` 자리)을 "
                          "덮지 않게 다른 이름을 쓴다")
-    launch = {"app": {"run": run, "health": serve["health"], "seconds": seconds}} if desktop else \
-        {"serve": {"command": serve["command"].strip(), "health": serve["health"], "seconds": seconds}}
+    launch = {part: {"health": serve["health"], "seconds": seconds}}
+    if desktop:
+        launch[part]["run"] = run
+    if launch_command:
+        launch[part][action] = launch_command
     if launch_resources:
-        launch["app" if desktop else "serve"]["resources"] = launch_resources
+        launch[part]["resources"] = launch_resources
     from .oneshot_smoke import declared   # it imports this module's neighbours
-    smoke = declared(value.get("smoke"))
+    smoke = declared(value.get("smoke"), metrics)
     if why := verify_problems(slice_, metrics, smoke):
         raise ValueError(why)
     chapters = oneshot_chapter_engine.optional(value, episodes, metrics, smoke)
@@ -610,7 +648,7 @@ def checked(value, spec: dict, path: Path) -> dict:
         for e in episodes:
             if e["id"] in AD_SCENARIOS and not e.get("evaluation", {}).get("inspection"):
                 raise ValueError(f"{e['id']}: 실측 후 검사 전에 M10에 검수 결과를 반환하려면 evaluation.inspection=ad가 필요합니다")
-    return {**launch, **({"resources": defaults} if defaults else {}), **chapters, **workbench(value, spec, chapters, desktop), "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
+    return {**launch, **({"resources": defaults} if defaults else {}), **chapters, **workbench(value, spec, chapters, part), "measure": {"command": measure["command"].strip()}, "episodes": episodes, "smoke": smoke,
             "inputs": inputs, "during": during, "metrics": metrics, "clips": bool(value.get("clips")),
             **pre_measure(value, allowed_design, inputs, allowed_calls, allowed_reqs, path, tools, defaults),
             **({"excluded_calls": excluded_calls} if excluded_calls else {}),
@@ -799,7 +837,7 @@ def episodes_of(value, metric_ids: list[str]) -> list[dict]:
     for n, e in enumerate(value):
         where = f"episodes[{n}]"
         if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not MID.fullmatch(e["id"]):
-            raise ValueError(f"{where}: `id` 는 소문자로 시작하는 짧은 이름이다 (video)")
+            raise ValueError(f"{where}: `id` 전체가 `{MID.pattern}` 형식이어야 합니다 (예: video_start).")
         if not isinstance(e.get("what"), str) or not e["what"].strip():
             raise ValueError(f"{where} {e['id']}: `what` 이 비었다 — 이 에피소드가 무엇을 하고 재는지 한국어로 적는다")
         ids = e.get("metrics")
@@ -814,7 +852,15 @@ def episodes_of(value, metric_ids: list[str]) -> list[dict]:
             if i in seen:
                 raise ValueError(f"측정값 {i} 이 에피소드 {seen[i]} 와 {e['id']} 에 함께 있다 — 한 에피소드에만 둔다")
             seen[i] = e["id"]
+        limit = e.get("max_step_seconds")
+        if "max_step_seconds" in e and (not valid_seconds(limit) or limit <= 0):
+            raise ValueError(f"{where}: max_step_seconds는 0보다 큰 유한한 초 단위 숫자여야 합니다.")
+        tier = e.get("tier", "live")
+        if tier not in ("replay", "canary", "live"):
+            raise ValueError(f"{where}: tier는 replay, canary, live 중 하나입니다.")
         episodes.append({"id": e["id"], "what": " ".join(e["what"].split()), "metrics": list(ids), "minutes": minutes,
+                         "tier": tier,
+                         **({"max_step_seconds": limit} if limit is not None else {}),
                          **_estimate_fields(e, where)})
     if len({e["id"] for e in episodes}) != len(episodes):
         raise ValueError("`episodes` 의 id 가 겹친다")
@@ -886,6 +932,36 @@ def historical(spec, record, planned):
     return plan
 
 
+def _observations(value: dict, episodes: list, hide: dict) -> dict:
+    """Validate the current episode before folding. A declared limit requires timing evidence."""
+    timings = value.get("timings", {})
+    violations = value.get("violations", [])
+    if not isinstance(timings, dict) or any(
+            not key.strip() or not valid_seconds(v) or label_of(v, hide) is not None for key, v in timings.items()):
+        return {"error": "timings에 시나리오별 0 이상의 유한한 응답 시간(초)을 적으세요."}
+    if not isinstance(violations, list):
+        return {"error": "violations에는 위반 목록이 필요합니다."}
+    issues = []
+    for issue in violations:
+        if isinstance(issue, str) and issue.strip():
+            issues.append(masked(issue, hide)[:MAX_TEXT])
+        elif (isinstance(issue, dict) and issue.get("kind") in ("pollution", "recall_collapse", "latency", "contract", "upstream")
+              and all(isinstance(issue.get(k), str) and issue[k].strip() for k in ("scenario", "detail"))):
+            issues.append({k: masked(issue[k], hide)[:MAX_TEXT] for k in ("scenario", "kind", "detail")})
+        else:
+            return {"error": "violations 항목에 시나리오, 위반 종류, 상세 설명을 적으세요."}
+    if len(episodes) == 1 and (limit := episodes[0].get("max_step_seconds")) is not None:
+        if not timings:
+            issues.append({"scenario": episodes[0]["id"], "kind": "contract",
+                           "detail": "max_step_seconds 검증에 필요한 timings가 없습니다."})
+        for key, seconds in timings.items():
+            if seconds > limit:
+                issues.append({"scenario": masked(key, hide), "kind": "latency",
+                               "detail": masked(f"{seconds}s > max_step_seconds {limit}s", hide)})
+    return {**({"timings": cleaned(timings, hide)} if timings else {}),
+            **({"violations": issues, "error": "실측 시나리오 위반이 있습니다."} if issues else {})}
+
+
 def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = None) -> dict:
     """`report.json` the script wrote, read against the plan: each metric's value and whether it passed, the input
     the script says was wrong, and its notes, none of them showing a secret."""
@@ -900,13 +976,24 @@ def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = No
         return {"io": f"실측 보고서를 읽지 못했다 ({type(exc).__name__}) — 디스크를 확인하고 [실측 시작]을 누른다"}
     if not isinstance(value, dict):
         return {"error": "`report.json` 은 metrics 를 담은 객체다"}
+    # A genuine input stop need not produce a timing. It cannot erase a reported violation.
+    stopped = "input_error" in value or value.get("error")
+    episodes = [] if stopped and not value.get("timings") else plan.get("episodes") or []
+    observations = _observations(value, episodes, hide)
     if "input_error" in value:   # in any shape: one that is not an input's is a failed report
-        return input_report(value["input_error"], plan, hide, MAX_TEXT, env)
+        if observations.get("error"):
+            return observations
+        return {**observations, **input_report(value["input_error"], plan, hide, MAX_TEXT, env)}
     if value.get("error"):
-        return {"error": masked(str(value["error"]), hide)[:MAX_TEXT]}
+        error = masked(str(value["error"]), hide)[:MAX_TEXT]
+        # Only a standalone script error can be the sole cause of an aborted episode.
+        if (plan.get("episodes") and isinstance(value["error"], str) and not observations.get("error")
+                and value.get("metrics", {}) == {} and len(value["error"]) <= MAX_TEXT):
+            return {**observations, "error": error, "script_error": True, "notes": masked(str(value.get("notes") or ""), hide)[:MAX_TEXT]}
+        return {**observations, "error": error}
     got = value.get("metrics")
     if not isinstance(got, dict):
-        return {"error": "`report.json` 에 metrics 객체가 필요합니다"}
+        return {**observations, "error": "`report.json` 에 metrics 객체가 필요합니다"}
     rows = []
     for m in plan["metrics"]:
         v = got.get(m["id"])
@@ -917,10 +1004,10 @@ def report_of(out: Path, plan: dict, hide: dict[str, str], env: dict | None = No
             and label_of(v, hide) is None   # a value that is a secret is never shown as a measurement
         ok = bool(number and OPS[m["pass"]["op"]](v, m["pass"]["value"]))
         rows.append({**m, "value": v if number else None, "ok": ok})
-    return {"metrics": rows, "notes": masked(str(value.get("notes") or ""), hide)[:MAX_TEXT]}
+    return {"metrics": rows, "notes": masked(str(value.get("notes") or ""), hide)[:MAX_TEXT], **observations}
 
 
-def check_route(ui, desktop):
-    if not desktop and (not isinstance(ui.get("route"), str) or not re.fullmatch(r"/[\w/-]+", ui["route"])
-                        or "//" in ui["route"]):
+def check_route(ui):
+    path = ui.get("route")
+    if not isinstance(path, str) or not re.fullmatch(r"/[\w/-]+", path) or "//" in path:
         raise ValueError("dev_ui.route에 /dev 같은 로컬 경로를 적어 주세요.")

@@ -39,7 +39,7 @@ from .agent_session import ChatSession
 from common import indexes
 from common.budget import Budget, Cancelled, Exhausted
 
-from . import channels, loop, omm_header, prerequisite_review, runtime, specs, work
+from . import channels, loop, omm_header, oneshot_sla_timeout, prerequisite_review, runtime, specs, work
 from .query import ROOT, _lock, current_repo, hold
 
 PROMPT = (ROOT / "tool/prompts/plan-planner.md").read_text(encoding="utf-8")
@@ -501,12 +501,14 @@ def problems(repo: str, sid: str, spec: dict, path: Path) -> list[tuple[str, str
     sources = {s["id"]: s for s in p["source_manifest"] or []}
     requirements = {r["id"] for r in outline["requirements"]}
     names = {Path(e).name for e in expected}
+    drafts_to_check = []
     for rel in expected:
         entry = manifest.get(rel)
         text = draft(repo, sid, rel) if entry else None
         if entry is None or text is None or sha(text) != entry["sha256"]:
             out.append((rel, "초안이 없거나 기록과 다르다"))
             continue
+        drafts_to_check.append((rel, text))
         stage = next((s for s in outline["stages"] if file_of(root, s) == rel), None)
         headings = {h.strip().lower() for h in re.findall(r"^##[ \t]+(.+?)[ \t]*$", text, re.M)}
         for h in OVERVIEW if stage is None else STAGE:
@@ -546,6 +548,8 @@ def problems(repo: str, sid: str, spec: dict, path: Path) -> list[tuple[str, str
             resolved = (path / root / where).resolve()
             if path.resolve() not in resolved.parents or not resolved.exists():
                 out.append((rel, f"링크 `{link}` 가 가리키는 곳이 없다"))
+    out.extend(oneshot_sla_timeout.plan_sla_timeout_problems(
+        spec.get("goal", p["input"].get("goal")), outline["requirements"], drafts_to_check))
     return out
 
 

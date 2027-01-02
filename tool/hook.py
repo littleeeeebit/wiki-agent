@@ -24,6 +24,7 @@ import os
 import re
 import runpy
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 # Before anything that touches the disk, this file's own path included: imported, it arms a PreToolUse wrapper's
@@ -111,6 +112,14 @@ def scope(cwd, script):
     return (cwd, cwd) if script in GLOBAL else project_for(cwd)
 
 
+def request(raw: bytes) -> tuple[Path, dict]:
+    try:
+        payload = json.loads(raw.decode("utf-8") or "{}")
+        return Path(payload.get("cwd") or os.getcwd()), payload
+    except (ValueError, AttributeError):
+        return Path.cwd(), {}
+
+
 def main(argv: list[str]) -> int:
     # Whatever the script it runs prints goes out through this stream.
     sys.stdout.reconfigure(encoding="utf-8")
@@ -132,14 +141,16 @@ def main(argv: list[str]) -> int:
         return closed(argv[1] if len(argv) > 1 else "", "훅이 검사 스크립트를 찾지 못했다")   # a wrapper gone
     host, script, extra = argv[0], argv[1], argv[2:]
     raw = sys.stdin.buffer.read()
-    try:
-        cwd = Path(json.loads(raw.decode("utf-8") or "{}").get("cwd") or os.getcwd())
-    except (ValueError, AttributeError):
-        cwd = Path.cwd()
+    cwd, payload = request(raw)
     found = scope(cwd, script)
     if found is None:
         return closed(script, "훅이 이 작업의 프로젝트를 찾지 못했다")
     project, top = found
+    if script == "sync.py":
+        with suppress(Exception):  # An unavailable guard still leaves the ordinary Stop hook running.
+            if block := __import__("oneshot_guard_hook").stop_verdict(payload):
+                json.dump(block, sys.stdout, ensure_ascii=False)
+                return 0
     # A credential session runs every check here: a legacy entry may not cover this call (its matcher, its event).
     held = bool(os.environ.get(__import__("secrets_held").SECRETS_HELD))
     if not held and legacy(top, host, script):

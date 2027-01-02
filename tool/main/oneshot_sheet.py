@@ -13,6 +13,7 @@ import unicodedata
 from collections import Counter
 from graphlib import CycleError, TopologicalSorter
 
+from . import oneshot_sla_timeout
 from .oneshot_contract import binding_label, checked_binding
 
 # A requirement: where it came from, whether it is decided, and its conditions.
@@ -146,6 +147,23 @@ def _test_execution(item, where):
     return item["execution"]
 
 
+def _test_fields(item, where):
+    extra = {}
+    if "execution" in item:
+        extra["execution"] = _test_execution(item, where)
+    if "after_measure" in item:
+        extra["after_measure"] = checked_binding(item["after_measure"], where)
+    for key, maximum in (("invariants", 10), ("realization_flexible", 8)):
+        if key not in item:
+            continue
+        values = item[key]
+        if not isinstance(values, list) or not 1 <= len(values) <= maximum or not all(
+                isinstance(v, str) and 0 < len(v.strip()) <= 200 for v in values):
+            raise ValueError(f"{where}: {key}에는 200자 이내의 조건을 1~{maximum}개 적어야 합니다.")
+        extra[key] = [v.strip() for v in values]
+    return extra
+
+
 def _items(name: str, value, kinds: dict = KINDS) -> list[dict]:
     block, rid, keys = kinds[name]
     if not isinstance(value, list) or not value and name not in EMPTY:
@@ -163,10 +181,8 @@ def _items(name: str, value, kinds: dict = KINDS) -> list[dict]:
             raise ValueError(f"{where}: `depends_on` 은 id 목록이어야 한다")
         made = {"id": item["id"], "depends_on": list(dict.fromkeys(deps))}
         made.update({key: item.get(key) for key in keys})
-        if name == "tests" and "execution" in item:
-            made["execution"] = _test_execution(item, where)
-        if name == "tests" and "after_measure" in item:
-            made["after_measure"] = checked_binding(item["after_measure"], where)
+        if name == "tests":
+            made.update(_test_fields(item, where))
         out.append(_kind(name, made, where))
     from .oneshot_calls import twins   # a case finds its planned test by name: one name, one test
     if name == "tests" and (twice := twins(out)):
@@ -423,6 +439,7 @@ def checked(design: dict, reqs: list[dict], glossary: list[dict], profile: dict,
                                      "그 종류의 얇은 플랫폼 모듈은 그 종류만 부른다")
         return
     linked(design, reqs)
+    oneshot_sla_timeout.check_design(design, reqs)
     req_ids = {r["id"] for r in reqs}
     api_ids = {p["id"] for p in design["api"]}
     endpoints_checked(design, reqs, profile)
@@ -475,6 +492,7 @@ def core_checked(design: dict, reqs: list[dict], glossary: list[dict], profile: 
     its endpoints, which a module may call."""
 
     linked(design, reqs)
+    oneshot_sla_timeout.check_design(design, reqs)
     req_ids = {r["id"] for r in reqs}
     modules = {m["id"]: m for m in design["modules"]}
     outside = {x["id"] for x in design["outside"]}
@@ -664,7 +682,9 @@ def opening(spec: dict, title: str, mark) -> list[str]:
     lines = [f"# {title} — {spec['repo']}", "", f"> {o['sentence']}", "", o["intent"]["restated"], ""]
     stack = {s["part"]: s for s in o.get("stack") or []}
     if stack:   # read-only here: S2 settled it, and another stack means a new run
-        lines += ["## 스택", "", "요구 대화에서 고른 것이다. 바꾸려면 새 실행을 시작한다.", "",
+        lines += ["## 스택", "", "처음 고른 스택의 읽기 전용 기록이다. 주인이 명시한 변경이 현재 요구사항에 반영된 경우에만 "
+                  "충돌하는 구현 세부사항을 대체한다. 나머지 제약은 유지한다. 남은 충돌은 설계 변경 절차로 해결하고 "
+                  "스택을 바꾸려면 새 실행을 시작한다.", "",
                   "| 부분 | 고른 것 | 이유 |", "| --- | --- | --- |"]
         lines += [f"| {part_name(p)} | {_cell(s['choice'])} | {_cell(s['why'])} |" for p, s in stack.items()]
         lines.append("")
@@ -681,6 +701,10 @@ def tested_scenarios(design: dict, reqs: list[dict], mark) -> list[str]:
     for r in scenarios(reqs):
         tests = [t["test_name"] for t in design["tests"] if r["id"] in t["depends_on"]]
         lines.append(f"- **{r['id']}**{mark(r['id'])} {r['text']} → {', '.join(f'`{t}`' for t in tests)}")
+    for test in design["tests"]:
+        for key, label in (("invariants", "지킬 기준"), ("realization_flexible", "바꿀 수 있는 구현 방법")):
+            if values := test.get(key):
+                lines.append(f"- **{test['id']}** {label} · " + " / ".join(values))
     return lines + [f"- **{r['id']}**{mark(r['id'])} {r['text']} (지켜야 할 조건, 시나리오 아님)"
                     for r in reqs if not r.get("postconditions")]
 
@@ -729,7 +753,7 @@ def sheet(spec: dict) -> str:
     stack = {s["part"]: s for s in o.get("stack") or []}
     keys = [f"{e['name']}.{f['name']}" for e in design["entities"] for f in e["fields"] if f["key"]]
     lines += ["", "## 나중에 되돌리기 어려운 것", "",
-              f"- 저장 키: {', '.join(f'`{k}`' for k in keys) or '없음'} (저장소: {_cell(stack['data_store']['choice']) if 'data_store' in stack else '정하지 않음'})",
+              f"- 저장 키: {', '.join(f'`{k}`' for k in keys) or '없음'} (초기 저장소: {_cell(stack['data_store']['choice']) if 'data_store' in stack else '정하지 않음'})",
               f"- 로그인: `{profile.get('auth')}`"]
     if profile.get("visibility") == "public":
         lines.append("- 공개 저장소다: 코드와 설계 문서가 모두에게 보인다")

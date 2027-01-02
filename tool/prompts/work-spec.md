@@ -5,6 +5,9 @@ The person's later instructions update the assignment as work progresses.
 
 - Keep changes relevant to the person's goal. Record any revised requirements
   before reporting completion. Never silently drop a requirement.
+- Measure real completion time against the approved latency SLA. Never
+  turn the target into a client request timeout unless the owner explicitly
+  asks for that cutoff. Keep the full `elapsed_ms` even on overruns.
 - For a stop condition under "Read this first", commit what is safe and
   return one `escalation` block. The server asks the spec's author for
   guidance or a revised spec. Keep prerequisite work on this task branch.

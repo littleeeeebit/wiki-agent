@@ -47,6 +47,40 @@ def test_upstream_evidence_and_ambiguity(api, monkeypatch):  # noqa: F811
         triage.check(spec, "```choices\n" + json.dumps(choices).replace("parse", "unrelated") + "\n```", proof, [])
 
 
+def test_frontier_committed_repair_only_requires_diagnosis_when_stalled_or_ambiguous(api, monkeypatch):  # noqa: F811
+    _, folder, spec, plan = api
+    build = measure.oneshot_build
+    o = spec["oneshot"]
+    o.update(fix="measure", models={"build": {"model": "gpt-6", "effort": "high"}})
+    o["measures"][-1]["owner"] = {"approve": False}
+    rejected = {"scope": build.rrsi.scope(o, "build"), "verdict": "rejected"}
+    o["rrsi"] = {"history": [{**rejected, "scope": "another slice"}, rejected, {**rejected, "verdict": "blocked"}]}
+    (folder / "serve.log").write_text("broken input", encoding="utf-8")
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    monkeypatch.setattr(build, "repair_anchor", lambda o, path: "abc")
+    changed = ["parse/file.py"]
+    monkeypatch.setattr(build, "_real_changed", lambda path, anchor: changed)
+    final = fenced("done-report", [{"item": "R1", "pass": True, "evidence": "fixed parsing"}])
+    assert triage.pending(spec) and "block is optional" in triage.prompt(spec)
+    assert build.diagnosis_fields(spec, final, folder) == {}
+    assert "diagnosis" not in o["measures"][-1]
+    with pytest.raises(ValueError, match="ambiguous"):
+        build.diagnosis_fields(spec, final + fenced("oneshot-diagnosis", {"root_cause": "parse"}), folder)
+    with pytest.raises(ValueError, match="oneshot-diagnosis"):
+        build.diagnosis_fields(spec, fenced("choices", {"question": "원인?", "options": [
+            {"label": "parse"}, {"label": "summarize"}]}), folder)
+    for fields in ({"models": {}}, {"measure_fails": 2}, {"rrsi": {"history": [rejected, rejected]}},
+                   {"measures": [*o["measures"], {"owner": {"approve": False}, "head": "abc"}]},
+                   {"measures": [{**o["measures"][-1], "diagnosis": {"ambiguous": True}}]}):
+        strict = {**spec, "oneshot": {**o, **fields}}
+        assert "block is optional" not in triage.prompt(strict)
+        with pytest.raises(ValueError, match="oneshot-diagnosis"):
+            build.diagnosis_fields(strict, final, folder)
+    changed.clear()
+    with pytest.raises(ValueError, match="oneshot-diagnosis"):
+        build.diagnosis_fields(spec, final, folder)
+
+
 def test_newer_stage_evidence_and_ordered_checks(api):  # noqa: F811
     _, folder, spec, plan = api
     o = spec["oneshot"]
@@ -380,6 +414,8 @@ def test_repair_anchor_skips_design_head_after_built_head(api, oneshot_base, tmp
     o["measures"][-1].update(head=built_head, owner={"approve": False})
 
     assert build.repair_anchor(o, tree) == design_head
+    instruction = next(line for line in triage.prompt(spec).splitlines() if "in owns_touched" in line)
+    assert f"repair anchor `{design_head}`" in instruction and built_head not in instruction
     proof = dict(
         root_cause="parse",
         checked_upstream=[dict(node="parse", evidence="serve.log sample", verdict="fault")],
@@ -446,3 +482,70 @@ def test_checked_rows_parent_child_ownership_and_actionable_errors():
         )
     msg = str(mismatch.value)
     assert "1234567890ab..HEAD" in msg and "누락: real.py" in msg and "실제 변경 아님: bogus.py" in msg
+
+
+def test_compact_drops_repetitive_owns_before_evidence_files_or_nodes():
+    files = {"report.json": None, "intermediate/stage1.json": "node-1", "app.log": None}
+    nodes = [
+        {
+            "id": f"node-{i}",
+            "title": f"단계 {i}",
+            "owns": [f"core/src/main/kotlin/pkg/VeryLongRepeatedModuleFileName{j}.kt" for j in range(6)],
+            "depends_on": [f"node-{i - 1}"] if i > 0 else [],
+        }
+        for i in range(40)
+    ]
+    data = {"head": "a" * 40, "evidence_head": "a" * 40, "directory": "/tmp/run", "files": dict(files), "nodes": nodes}
+    out = json.loads(triage.compact(data, 6000))
+    assert out["owns_omitted"] is True
+    assert not out.get("truncated")
+    assert out["files"] == files
+    assert len(out["nodes"]) == 40
+    assert all("owns" not in n and "id" in n and "depends_on" in n for n in out["nodes"])
+
+
+def test_missing_diagnosis_refusal_lists_required_fields_and_evidence_paths(api, monkeypatch):  # noqa: F811
+    _, folder, spec, plan = api
+    monkeypatch.setattr(measure, "planned", lambda *a: plan)
+    (folder / "serve.log").write_text("sample", encoding="utf8")
+    with pytest.raises(ValueError) as missing:
+        triage.check(spec, "", None, ["parse/file.py"])
+    msg = str(missing.value)
+    assert "oneshot-diagnosis" in msg and "checked_upstream" in msg and "serve.log" in msg
+
+
+def test_validate_reports_all_diagnosis_violations_in_one_refusal():
+    from main.oneshot_contract import ProtocolRefusal
+
+    rows = {
+        "a": {"id": "a", "depends_on": []},
+        "b": {"id": "b", "depends_on": ["a"]},
+        "c": {"id": "c", "depends_on": ["b"]},
+    }
+    files = {
+        "intermediate/a.json": "a",
+        "intermediate/c.json": "c",
+        "app.log": None,
+    }
+    # Three independent mistakes at once: bad evidence on 'a', missing upstream 'b' on 'c',
+    # and an owns_touched mismatch. All three must appear in one single refusal so the build
+    # agent does not burn three sequential retries discovering them one by one.
+    value = {
+        "root_cause": "c",
+        "checked_upstream": [
+            {"node": "a", "evidence": "intermediate/c.json wrong owner", "verdict": "ok"},
+            {"node": "c", "evidence": "no-valid-path", "verdict": "fault"},
+        ],
+        "why": "복합 오류",
+        "owns_touched": ["wrong.py"],
+        "ambiguous": False,
+    }
+    with pytest.raises(ProtocolRefusal) as exc_info:
+        triage.validate(value, rows, files, "", ["real.py"], anchor="abcdef1234567890")
+    msg = str(exc_info.value)
+    assert "a 단계에서 확인한 실제 산출물이나 로그 경로" in msg
+    assert "c 단계에서 확인한 실제 산출물이나 로그 경로" in msg
+    assert "c 단계의 상류를 먼저 확인하세요. 누락된 상류: b" in msg
+    assert "owns_touched" in msg and "real.py" in msg and "wrong.py" in msg
+
+

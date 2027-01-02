@@ -21,10 +21,12 @@ from types import SimpleNamespace
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+import requirement_fidelity as fidelity
 from common import errorlog
 
+from . import oneshot_convergence as convergence
 from . import oneshot_omm_triage as triage
-from .oneshot_slice import current_defects, design_cutoff  # noqa: F401
+from .oneshot_slice import current_defects, defect_is_active, design_cutoff  # noqa: F401
 from . import oneshot, oneshot_build, oneshot_sheet as sheet, oneshot_slice, oneshot_spec, oneshot_stop_policy, runtime, work
 from .oneshot_contract import classified, proposed_binding, unclassified
 from .oneshot_profile import STAGE_ORDER
@@ -85,25 +87,99 @@ def with_slice(o: dict, word: dict) -> dict:
     return {**word, "slice": o["active_slice"]} if o.get("active_slice") else word
 
 
+def _current_defect_records(o: dict) -> list[dict]:
+    sid = o.get("active_slice") or ""
+    cutoff = design_cutoff(o)
+    pending = {(w.get("ts"), w["text"]): w for w in o.get("defects_pending") or [] if isinstance(w, dict) and w.get("text")}
+    pending_keys = set(pending)
+    out: list[dict] = []
+    for w in o.get("told") or []:
+        if not isinstance(w, dict) or not w.get("defect") or (sid and w.get("slice") != sid):
+            continue
+        key = (w.get("ts"), w.get("text"))
+        if defect_is_active(o, w, cutoff, pending_keys):
+            item = w if isinstance(w.get("brief"), dict) else (pending.get(key) or w)
+            out.append(item)
+    return out
+
+
+def active_defect_brief(o: dict) -> dict | None:
+    """The audit copy of a triage brief outlives the defect and its first successful measurement."""
+    last = o.get("last_defect_brief")
+    if not isinstance(last, dict) or not isinstance(last.get("brief"), dict):
+        return None
+    brief = last["brief"]
+    pending = o.get("defects_pending") or []
+    raw = last.get("raw") or []
+    for w in [*pending, *_current_defect_records(o)]:
+        if o.get("active_slice") and w.get("slice") and w["slice"] != o["active_slice"]:
+            continue
+        # Older pending briefs without raw words can supply context only, never a measurement gap.
+        legacy = not raw and "measure_gap" not in brief and w in pending
+        if w.get("brief") != brief and (w.get("brief") or not legacy and w.get("text") not in raw):
+            continue
+        if (w.get("diagnosis") and not w["diagnosis"].get("ambiguous")
+                or oneshot_slice._defect_resolved_by_measure(o, w.get("ts") or last.get("ts"))):
+            continue
+        return brief
+    return None
+
+
+def active_measure_gap(o: dict) -> dict | None:
+    gap = (active_defect_brief(o) or {}).get("measure_gap")
+    return gap if isinstance(gap, dict) and gap else None
+
+
+def retell_history(o: dict) -> tuple[list[dict], list[str]]:
+    """Select relevant owner decisions before the history limit, keeping stable audit references."""
+    mine = oneshot_slice.owns(o)
+    recent, refs = [], []
+    for i, entry in enumerate(o.get("retold") or []):
+        if entry.get("scope") == "maintenance" or not oneshot_spec.exclusions.current(o, entry):
+            continue
+        changed = entry.get("changed") or []
+        if mine is not None and ((entry.get("slice") and entry["slice"] != o["active_slice"])
+                                 or (changed and mine.isdisjoint(changed))):
+            refs.append(f"retold[{i}]")
+        else:
+            recent.append(entry)
+    return recent, refs
+
+
 def told(o: dict, text: str) -> str:
     """A work turn's `text` with what the owner said during the build, which the design now follows, and the line
     that they watch and can be asked. The defects are the active slice's own: a defect another slice's build turn
     carries is no defect of this one."""
 
+    from . import oneshot_defect_triage, oneshot_harness
+
+    minimal = oneshot_harness.profile(o, "build")["prose_scaffolding"] == "minimal"
+    history_cap = 4000 if minimal else MAX_HISTORY
+    max_retold = 1 if minimal else 3
     words = []
-    recent = [r for r in o.get("retold") or [] if r.get("scope") != "maintenance"][-3:]
-    for r in reversed(recent):
+    recent, refs = retell_history(o)
+    if refs:
+        text += "\nOther slices' decisions in the run audit history: " + ", ".join(refs) + ".\n"
+    for r in reversed(recent[-max_retold:]):
         previous = r.get("said") or r.get("words") or []
-        if len(json.dumps([*previous, *words], ensure_ascii=False, indent=2)) > MAX_HISTORY:
+        if len(json.dumps([*previous, *words], ensure_ascii=False, indent=2)) > history_cap:
+            if minimal and not words and previous:
+                compact_prev = [
+                    (p[:1200].rstrip() + "…" if isinstance(p, str) and len(p) > 1200 else p)
+                    for p in previous[-2:]
+                ]
+                if len(json.dumps(compact_prev, ensure_ascii=False, indent=2)) <= history_cap:
+                    words = compact_prev
             break
         words = [*previous, *words]
     seen = current_defects(o)
+    briefs = oneshot_defect_triage.format_briefs(_current_defect_records(o), active_gap=active_measure_gap(o) or {}) if seen else ""
     return text + ("\n\nDuring the build the owner said this, in their own words, and the design was rewritten to "
                    f"follow it (recent entries only; docs/design/ is the current contract and older entries remain "
                    f"in the run's audit history):\n\n{json.dumps(words, ensure_ascii=False, indent=2)}\n" if words else "") + (
         "\n\nDuring the build the owner ran the program and reported these defects, in their own words, oldest "
         "first. They change no design: fix each one that still shows, and say in your report what you changed for "
-        f"it:\n\n{json.dumps(seen, ensure_ascii=False, indent=2)}\n" if seen else "") + OWNER
+        f"it:\n\n{json.dumps(seen, ensure_ascii=False, indent=2)}\n" if seen else "") + briefs + OWNER
 
 
 def tests_told(o: dict, text: str) -> str:
@@ -112,7 +188,7 @@ def tests_told(o: dict, text: str) -> str:
     slice's own too: a slice without one yet is its first tests-first turn, never a retell."""
 
     pinned = oneshot_slice.reading({"oneshot": o}).get("tests_head") or ""
-    changed = ((o.get("retold") or [{}])[-1].get("changed") or []) if pinned else []
+    changed = ((retell_history(o)[0] or [{}])[-1].get("changed") or []) if pinned else []
     mine = oneshot_slice.owns(o)
     if mine is not None:
         changed = [i for i in changed if str(i) in mine]
@@ -183,23 +259,56 @@ def _clear_confirm(o: dict, transition: dict) -> dict:
     return transition
 
 
+def _automatic(repo, text, contract, fixtures_only, binding, plan_only, fields):
+    """Persist the audit, budget and both views of this word in one write. Never start while the tree is busy."""
+    with oneshot._lock:
+        spec = oneshot_spec.spec_of(repo)
+        o = spec["oneshot"]
+        if o["stage"] not in OPEN or o.get("stopped") or o.get("tell_pending") or not fields:
+            raise ValueError("다른 결정이 대기 중이어서 자동 변경을 적용하지 않았습니다.")
+        fields = dict(fields)
+        audit = fields.pop("escalation")
+        said = with_slice(o, {"text": text, "stage": o["stage"], "ts": time.time(), "auto_approved": True})
+        word = {**said, "contract": contract, "fixtures_only": fixtures_only, "binding": binding, "plan_only": plan_only}
+        return oneshot_spec.saved(repo, escalations=[*(spec.get("escalations") or []), audit], oneshot={
+            **fields, "working": None, "stopped": None, "tell_pending": [word],
+            "told": [*(o.get("told") or []), {**said, "into_turn": False}]})
+
+
+def _check_answer(o, stop, turn):
+    if stop.get("reason") == "asked":
+        key, current, valid = "answers", turn, turn == stop.get("turn")
+    elif stop.get("reason") == "design_input":
+        key, current = "review_key", stop.get("review_key")
+        valid = not turn or turn == current
+    else:
+        valid = False
+    if not valid:
+        raise HTTPException(409, "지금 답할 질문이 아니다 — 지금 요청한 입력에 답하라")
+    if any(w.get("asked") and w.get(key) == current for w in o.get("tell_pending") or []):
+        raise HTTPException(409, "이 질문의 답은 이미 받았다 — 설계에 반영되는 중이다")
+
+
 def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract: bool = False,
-         fixtures_only: bool = False, binding: dict | None = None, plan_only: bool = False) -> dict:
+         fixtures_only: bool = False, binding: dict | list[dict] | None = None, plan_only: bool = False,
+         auto_approved: bool = False, auto_meta: dict | None = None, decision: bool = False) -> dict:
     """A design word, checked by its caller. `contract`: the word changes contract tests the design may not name
     (a higher model's proposal the owner applied), so its rewrite always has the tests turn (`rewritten`)."""
 
+    if auto_approved:
+        return _automatic(repo, text, contract, fixtures_only, binding, plan_only, auto_meta)
     asked = list(asked)
     oneshot_build.unstuck(repo)   # a turn gone without clearing its marks never parks the answer
     with oneshot._lock:   # held through the start, so two requests never both find the run idle
         spec = oneshot_spec.spec_of(repo)
         o = spec["oneshot"]
         oneshot_spec.supported(o)
-        transition = {}
+        transition = {"proposal_card": None, "co_evolution_budget": None}
         if (o.get("stopped") or {}).get("reason") == "maintenance":
             from . import oneshot_stuck
             if not fixtures_only or text != oneshot_stuck.approved_fixture_transition(spec):
                 raise HTTPException(409, oneshot_stop_policy.block_message(o.get("stopped")))
-            transition = {"stopped": {**o["stopped"], "reason": "restart"}}
+            transition["stopped"] = {**o["stopped"], "reason": "restart"}
         elif not oneshot_stop_policy.can_tell_design(o.get("stopped")):
             raise HTTPException(409, oneshot_stop_policy.block_message(o.get("stopped")))
         if o.get("stage") not in OPEN:
@@ -208,17 +317,7 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
         # A word belongs to the slice it was said for: a sliced run's turns read their own slice's words only.
         said, stop = with_slice(o, {"text": text, "ts": time.time(), "stage": stage, "into_turn": False}), o.get("stopped") or {}
         if asked:
-            if stop.get("reason") == "asked":
-                key, current, valid = "answers", turn, turn == stop.get("turn")
-            elif stop.get("reason") == "design_input":
-                key, current = "review_key", stop.get("review_key")
-                valid = not turn or turn == current
-            else:
-                valid = False
-            if not valid:
-                raise HTTPException(409, "지금 답할 질문이 아니다 — 지금 요청한 입력에 답하라")
-            if any(w.get("asked") and w.get(key) == current for w in o.get("tell_pending") or []):
-                raise HTTPException(409, "이 질문의 답은 이미 받았다 — 설계에 반영되는 중이다")
+            _check_answer(o, stop, turn)
         word = with_slice(o, {
             "text": text, "stage": stage, "ts": said["ts"], **({"asked": asked} if asked else {}),
             **({"contract": True} if contract else {}), **({"fixtures_only": True} if fixtures_only else {}),
@@ -250,7 +349,7 @@ def take(repo: str, text: str, asked: list[dict] = (), turn: str = "", contract:
                 halt.flag()   # under the shared lock: nothing here waits on a launch's resume
         # Only a parked run takes the words in now. Anywhere else a step is between its turns, and its next start
         # meets them (`diverted`); a run that parks with words waiting shows them, and `[지금 반영]` takes them in.
-        if due(o) and not parked(spec):
+        if due(o) and not parked(spec, decision=decision):
             start(oneshot_spec.store(repo))
         elif word.get("answers") or word.get("contract") or plan_only:
             _waiting[str(spec["worktree"])] = repo
@@ -273,16 +372,31 @@ def apply(repo: str) -> dict:
     return oneshot_spec.view(oneshot_spec.spec_of(repo))
 
 
-def parked(spec: dict) -> str:
-    """"" when the run rests with nothing running and nothing about to: stopped with a stop the owner may resume, or
-    resting at a screen that waits for the owner; otherwise why the words wait for the run's next start."""
+def _awaiting_manual_merge(spec: dict) -> bool:
+    """A reviewed slice or revision resting in `review` with its PR published, waiting for a human merge."""
+
+    o = spec["oneshot"]
+    if o.get("stage") != "review" or o.get("stopped") or o.get("working") or o.get("inflight"):
+        return False
+    s = oneshot_slice.current(spec)
+    if not s or s.get("stopped") or s.get("working") or s.get("inflight") or s.get("merge"):
+        return False
+    return bool((s.get("pr") or {}).get("number")) and (s.get("review") or {}).get("verdict") == "approve"
+
+
+def parked(spec: dict, *, decision=False) -> str:
+    """"" when the run rests with nothing running and nothing about to: stopped with a stop the owner may resume,
+    resting at a screen that waits for the owner, or waiting for a manual slice/revision PR merge; otherwise why
+    the words wait for the run's next start."""
 
     o = spec["oneshot"]
     if o.get("working") or o.get("inflight") or any(Path(k) == Path(spec["worktree"]) for k in list(work._busy)):
         return "구현 에이전트가 일하는 중이다 — 다음 단계가 시작될 때 반영된다"
     if (o.get("stopped") or {}).get("reason") in HARD:
         return oneshot_stop_policy.block_message(o.get("stopped"))
-    return "" if o.get("stopped") or o.get("stage") in PARKED else "다음 단계가 시작될 때 반영된다"
+    if decision or o.get("stopped") or o.get("stage") in PARKED or _awaiting_manual_merge(spec):
+        return ""
+    return "다음 단계가 시작될 때 반영된다"
 
 
 def taken(o: dict) -> list[dict]:
@@ -446,8 +560,17 @@ def reported(repo: str, text: str, *, case=None, save=None, background=None) -> 
         o = oneshot_spec.saved(repo, oneshot=fields)["oneshot"]
         if o.get("working") in BUILDS and steered(spec, text, defect=True):   # a build turn fixes it now
             try:
-                oneshot_spec.saved(repo, oneshot={"told": [*o["told"][:-1], {**said, "into_turn": True}],
-                                                  "defects_pending": o["defects_pending"][:-1]})
+                heard = {"told": [*o["told"][:-1], {**said, "into_turn": True}],
+                         "defects_pending": o["defects_pending"][:-1]}
+                flight = o.get("inflight") or {}
+                if trial := flight.get("experiment"):
+                    # Only successful steering binds this candidate to the new defect.
+                    from . import oneshot_rrsi
+                    stage = trial["stage"]
+                    if trial["scope"] == oneshot_rrsi.scope(spec["oneshot"], stage):
+                        updated = oneshot_rrsi.scope({**o, **heard}, stage)
+                        heard["inflight"] = {**flight, "experiment": {**trial, "scope": updated}}
+                oneshot_spec.saved(repo, oneshot=heard)
             except Exception as exc:   # heard either way: the next build turn only carries it once more
                 errorlog.record("tell-heard", exc, repo=repo)
         elif o.get("working") == "measure":   # the measurement stops and hands the run to the repair (`handoff`)
@@ -512,18 +635,19 @@ def defects(repo: str, change, background=None) -> dict:
 
 
 def repaired(repo: str, spec: dict):
-    """A run resting at the measurement or on an ordinary stop repairs the defects at once; anywhere else the next
-    build turn carries them."""
+    """A run resting at the measurement, on an ordinary stop, or waiting for a manual slice/revision PR merge
+    repairs the defects at once; anywhere else the next build turn carries them."""
 
     o = spec["oneshot"]
     if o.get("stage") == "measure" and not parked(spec):
         return mend(repo)
-    if o.get("stopped") and not parked(spec) and o.get("stage") in ("build", "review", "build-front"):
+    if (o.get("stopped") or _awaiting_manual_merge(spec)) and not parked(spec) \
+            and o.get("stage") in ("build", "review", "build-front"):
         return mend_stopped(repo, spec)
     return None
 
 
-def mend_stopped(repo: str, spec: dict):
+def _dispatch_mend_stopped(repo: str, spec: dict):
     """Under `oneshot._lock`: transition an ordinary stopped run (`build`, `review`, `build-front`) directly into
     a repair turn carrying both the reported defects and any standing review findings."""
 
@@ -531,27 +655,55 @@ def mend_stopped(repo: str, spec: dict):
     o, stage = spec["oneshot"], spec["oneshot"]["stage"]
     if stage == "build-front":
         oneshot_spec.saved(repo, oneshot={"working": "build-front", "stopped": None, "attempts": 0})
-        return lambda: oneshot_build.send(repo, "build-front", next_build(oneshot_spec.spec_of(repo)))
+        return lambda: (oneshot_build.send(repo, "build-front", next_build(oneshot_spec.spec_of(repo))), True)[1]
     if stage == "build":
         oneshot_spec.saved(repo, oneshot={"working": "build", "stopped": None, "attempts": 0})
-        return lambda: oneshot_build.send(repo, "build", review.build_turn(oneshot_spec.spec_of(repo)))
+        return lambda: (oneshot_build.send(repo, "build", review.build_turn(oneshot_spec.spec_of(repo))), True)[1]
     last = review.standing(o)
     fields: dict = {"stage": "build", "working": "build", "stopped": None, "attempts": 0,
                     "fix": "review" if last else None}
     if review.capped(o):
         fields["refused"] = 0
     oneshot_spec.saved(repo, oneshot=fields)
-    return lambda: oneshot_build.send(repo, "build", review.build_turn(oneshot_spec.spec_of(repo)))
+    return lambda: (oneshot_build.send(repo, "build", review.build_turn(oneshot_spec.spec_of(repo))), True)[1]
 
 
-def mend(repo: str):
+def _dispatch_mend(repo: str):
     """Under `oneshot._lock`: the build turn that repairs the defects the owner reported, at the measurement, as a
     failed measurement's repair is (`oneshot_measure.repair`); the next measurement follows its build check."""
 
     from . import oneshot_measure   # it imports this module's neighbours
     spec = oneshot_spec.saved(repo, oneshot={"fix": "measure", "attempts": 0, "working": "build", "stopped": None})
     text = oneshot_measure.fixing(spec) or oneshot_measure.cut_text(spec) + oneshot_build.build_text(spec)
-    return lambda: oneshot_build.send(repo, "build", text)
+    return lambda: (oneshot_build.send(repo, "build", text), True)[1]
+
+
+def dispatch_mended(repo: str, followup: str = "measure"):
+    """Phase 1 of post-triage dispatch: write `working=build` under lock and return the post-release send callable."""
+    with oneshot._lock:
+        if followup == "measure":
+            return _dispatch_mend(repo)
+        return _dispatch_mend_stopped(repo, oneshot_spec.spec_of(repo))
+
+
+def mend_stopped(repo: str, spec: dict):
+    """Under `oneshot._lock`: route ordinary-user defect reports through read-only spec triage first when eligible."""
+    from . import oneshot_defect_triage
+    latest = oneshot_spec.spec_of(repo)
+    if oneshot_defect_triage.eligible(latest):
+        oneshot_spec.saved(repo, oneshot={"working": "triage", "stopped": None})
+        return lambda: oneshot_defect_triage.begin(repo, followup="stopped")
+    return _dispatch_mend_stopped(repo, spec)
+
+
+def mend(repo: str):
+    """Under `oneshot._lock`: route measurement-stage defect reports through read-only spec triage first when eligible."""
+    from . import oneshot_defect_triage
+    spec = oneshot_spec.spec_of(repo)
+    if oneshot_defect_triage.eligible(spec):
+        oneshot_spec.saved(repo, oneshot={"fix": "measure", "working": "triage", "stopped": None})
+        return lambda: oneshot_defect_triage.begin(repo, followup="measure")
+    return _dispatch_mend(repo)
 
 
 def spoken(word: dict) -> str | dict:
@@ -573,7 +725,7 @@ def steered(spec: dict, text: str, asked: list | None = None, defect: bool = Fal
         return False
     with run.wake:
         if defect:
-            text += triage.pipeline_context(spec, max_bytes=8000) + triage.INSTRUCTIONS
+            text += triage.pipeline_context(spec, max_bytes=8000) + triage.instructions(spec)
         said = spoken({"text": text, "asked": asked})
         if run.done or not run.chat.steer((SAW if defect else STEERED).format(
                 text=said if isinstance(said, str) else json.dumps(said, ensure_ascii=False, indent=2))):
@@ -599,6 +751,10 @@ def diverted(store: oneshot.Store, what: str) -> bool:
             return True
         if o.get("working") == "retell":   # a rewrite took the run: it sends the next step itself
             return True
+        if not due(o):
+            from . import oneshot_defect_triage
+            if promoted := oneshot_defect_triage.promote_pending_brief(store, o):
+                o = promoted
         if due(o):
             start(store)
             return True
@@ -784,6 +940,16 @@ def by_change(spec: dict, found: dict, kind) -> dict:
         if both := sorted(set(new) & set(gone)):
             raise ValueError(f"`{block}`: 바꾸면서 지웠다 — {', '.join(both)}")
         for item in old:
+            if block == "oneshot-tests" and o.get("revision") and item["id"] in new:
+                # Retain established coverage on a rewritten test. An entirely replaced case
+                # (same ID, new name) still needs an eligible owner in the remaining plan.
+                proposed = new[item["id"]]
+                deps = proposed.get("depends_on")
+                if proposed.get("test_name") == item.get("test_name") and isinstance(deps, list):
+                    modules = {m["id"] for m in o["design"].get("modules", [])}
+                    kept = [m for m in item.get("depends_on", []) if m in modules and m not in deps]
+                    if kept:
+                        new[item["id"]] = {**proposed, "depends_on": [*deps, *kept]}
             if ("after_measure" in item or "execution" in item) and item["id"] in new:
                 replacement = dict(new[item["id"]])
                 for key in ("execution", "after_measure"):
@@ -796,6 +962,7 @@ def by_change(spec: dict, found: dict, kind) -> dict:
 
     out = {block: merged(o["design"].get(name) or [], found.get(block, []), block)
            for name, (block, _, _) in sheet.table(kind).items()}
+    fidelity.test_invariants(o, out["oneshot-tests"])
     check_removed(out, gone)
     if "oneshot-spec" in found or any(r["id"] in gone for r in reqs):
         value = found.get("oneshot-spec", {})   # a block given is checked as given: `null` or `{}` is no answer
@@ -815,6 +982,21 @@ def rewrite_system(kind, o: dict) -> str:
         "\nFor each rewritten requirement include id, text, and status (confirmed, assumed, undecided, "
         "or not_applicable). Only mark confirmed when the owner said so. The server assigns source."
         "\nDo not output an oneshot-slices block during a mid-build rewrite; active slice boundaries stay fixed.")
+    if o.get("revision"):
+        # The supplied checkout is a draft. Its files can omit active obligations, including
+        # a withdrawn provider on a different slice. The server still owns the accepted design.
+        from . import oneshot_exclusions as exclusions
+
+        blocked = exclusions.restricted(o)
+        affected = [item["id"] for rows in o["design"].values() if isinstance(rows, list)
+                    for item in rows if isinstance(item, dict) and "id" in item
+                    and exclusions.hit(blocked, json.dumps({k: v for k, v in item.items() if k != "rejected"},
+                                                          ensure_ascii=False))]
+        system += ("\nThe checkout is an unverified draft, even its design files. The saved design still "
+                   f"references retired sources in {affected}. Update every affected row even if the draft "
+                   "already removed it. Retire excluded glossary terms; keep other owner terms. "
+                   "Keep each test's existing module dependencies unless the owner requests a reassignment. "
+                   "Do not paraphrase unaffected requirements or postconditions.")
     if o["stage"] in FRONT or o.get("retell_to") == "build-front":
         system += "\n" + SCREEN_SCOPE
     return system
@@ -824,7 +1006,8 @@ def bind(spec: dict, pending: list, made: dict, store):
     """The approved measurement bindings pinned on the design's tests: the design, or None after a stop."""
 
     for w in pending:
-        if approved := w.get("binding"):
+        bindings = w.get("binding") or []
+        for approved in [bindings] if isinstance(bindings, dict) else bindings:
             try:
                 test, bound = proposed_binding(spec, {"test": approved["test"], "episode": approved["episode"]})
                 if approved != {"test": test, **bound} or not any(t["id"] == test for t in made["tests"]):
@@ -842,6 +1025,26 @@ def _retire_orphan_work(spec: dict, folder: Path, stage: str, moved: list[str], 
         return
     if purged := oneshot_spec.retire_orphan_work(spec, folder):
         entry["orphan_purged"] = purged
+
+
+def _fixture_start(spec, stage, pending):
+    o = spec["oneshot"]
+    base, work_before = None, None
+    if stage == "tests" and o.get("tests_head") and all(w.get("fixtures_only") for w in pending):
+        tree = Path(spec["worktree"])
+        base = oneshot_build.head(tree)
+        if base:
+            work_before = oneshot_build.fixture_work(tree, oneshot_build._real_changed(tree, base), o.get("contract") or [])
+    return base, work_before
+
+
+def _rewrite_budget(pending, entry):
+    if all(w.get("review_key") and not w.get("asked") for w in pending):
+        return convergence.progress.clear_progress()
+    if any(not w.get("auto_approved") for w in pending):
+        return {**convergence.reset_budget(), "co_evolution_budget": None, "auto_repin_context": None}
+    entry["auto_approved"] = True
+    return {}
 
 
 def rewritten(repo: str) -> tuple[str, str] | None:
@@ -881,11 +1084,11 @@ def rewritten(repo: str) -> tuple[str, str] | None:
                     if request := review_input(oneshot_spec.blocks(final), spec=current_spec, answered_review=answered_review, limit=MAX_TELL):
                         return request
                 return oneshot_spec.design_turn(final, attempt, current_spec, every,
-                                                merge=lambda changes: by_change(spec, changes, kind))
+                                                merge=lambda changes: by_change(current_spec, changes, kind))
 
-            system = rewrite_system(kind, o)
+            system = oneshot_spec.exclusions.prompt(o) + rewrite_system(kind, o)
             found = oneshot.turned(authored(store), "design", system, text,
-                                   names, check, Path(spec["worktree"]), halt=cut)
+                                   names, check, Path(spec["worktree"]), halt=cut, tools=oneshot.WEB_READ_TOOLS)
         finally:
             if _cuts.get(repo) is cut:
                 del _cuts[repo]
@@ -917,14 +1120,17 @@ def rewritten(repo: str) -> tuple[str, str] | None:
         return None
     again, changes = {"attempts": 0, "fix": None, "review_upgrade": None, "dev_ui_repair": None, "measure_fails": 0, "working": None,
                       "req_confirm": None, "req_confirm_grant": None}, {}
+    again.update(_rewrite_budget(pending, entry))
     if moved:   # committed before the run's record holds it: a failed commit leaves the record as the files are
         again["evidence_return"] = None   # a new design needs the usual split and owner approvals
         candidate = {**spec, "requirements": new_reqs, "oneshot": {**o, "design": made, "glossary": glossary}}
         if not (head := oneshot_spec.design_committed(repo, "Record the design the owner changed during the build",
                                                       candidate)):
             return None   # stopped with `folder`; the words still wait
-        again |= {"design": made, "glossary": glossary, "design_head": head}
+        again |= {"design": made, "glossary": glossary, "design_head": head, "review_prep": None}
         changes["requirements"] = new_reqs
+        if o.get("revision"):
+            again["slices"] = oneshot_build.revised_slices(spec, made)
     # Past the backend, the frontend build takes the words; the backend's is not walked again, nor is it left for a
     # frontend whose tests are being rewritten (`retell_to`). A changed design, or contract tests not committed yet,
     # has the tests turn first, which hands on to that build.
@@ -934,14 +1140,11 @@ def rewritten(repo: str) -> tuple[str, str] | None:
     stage = back if o.get("tests_head") and not moved and not contract and o["stage"] != "tests" else "tests"
     if (plan and o["stage"] != "tests" or all(w.get("plan_only") for w in pending)) and o.get("tests_head"):
         stage = back
+    if stage != "tests":
+        again["auto_repin_context"] = None
     if stage == "tests" and back == "build-front" and oneshot_build.deferred({"design": made}):
         back = "build"   # repinned evidence assertions need a new backend measurement before returning to the UI
-    base, work_before = None, None
-    if stage == "tests" and o.get("tests_head") and all(w.get("fixtures_only") for w in pending):
-        tree = Path(spec["worktree"])
-        base = oneshot_build.head(tree)
-        if base:
-            work_before = oneshot_build.fixture_work(tree, oneshot_build._real_changed(tree, base), o.get("contract") or [])
+    base, work_before = _fixture_start(spec, stage, pending)
     _retire_orphan_work(spec, store.folder, stage, moved, pending, entry)
     # One save: the design, its requirements and head, the queue and the stage stand or fall together. Only the words
     # taken in leave the queue; one said during the turn, or kept for the frontend build, waits. A result that

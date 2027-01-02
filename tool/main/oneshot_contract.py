@@ -29,9 +29,15 @@ def reported(spec: dict, final: str) -> str:
         if len(reports) > 1:
             return ProtocolWhy("현재 조각의 완료 보고는 한 번만 제출한다")
         spec = {**spec, "done": done}
+        # Only an exact, assigned ID is shorthand. A conflicting long description still fails.
+        ids = {d.partition(":")[0]: d for d in done[1:]}
+        if any(i["item"].strip() in ids and not (isinstance(i.get("evidence"), str) and i["evidence"].strip())
+               for i in items):
+            return ProtocolWhy("완료 조건 ID마다 확인한 근거를 evidence에 적으세요.")
+        items = [{**i, "item": ids.get(i["item"].strip(), i["item"])} for i in items]
         if sorted(i["item"].strip() for i in items) != sorted(d.strip() for d in done):
-            return ProtocolWhy("현재 조각의 게이트와 담당 완료 조건만 한 번씩 그대로 보고한다. 필요한 항목:\n"
-                               + "\n".join(done))
+            return ProtocolWhy("현재 조각의 게이트와 담당 완료 조건 ID만 한 번씩 보고하세요. 필요한 항목:\n"
+                               + "\n".join([done[0], *ids]))
     shortfall = specs.shortfall(items, spec)
     return ProtocolWhy(shortfall) if shortfall else ""
 
@@ -64,7 +70,8 @@ def planned(spec: dict) -> list[dict]:
     """The planned tests of the active slice (its own part of the design), or every test of an unsliced run."""
 
     design = oneshot_slice.part(spec)[0] if oneshot_slice.current(spec) else spec["oneshot"]["design"]
-    return [{k: t[k] for k in ("id", "test_name", "given", "when", "then", "depends_on", "execution", "after_measure") if k in t}
+    return [{k: t[k] for k in ("id", "test_name", "given", "when", "then", "depends_on", "execution",
+                               "after_measure", "invariants", "realization_flexible") if k in t}
             for t in design.get("tests") or []]
 
 
@@ -192,8 +199,11 @@ def evidence_contract(o: dict) -> str:
             + "\n".join(f"{key} -> {episode}" for key, episode in bindings.items())
             + "\nIn the ordinary runner report each exact case as skipped; the workspace gate may succeed "
             "with these deferrals but must execute every other case. After a successful episode the server "
-            "invokes the same pinned runner and {report} with ONESHOT_EVIDENCE_DIR, ONESHOT_EVIDENCE_HEAD "
-            "and ONESHOT_EPISODE set. In that mode execute the designated assertions against this episode's "
+            "runs the episode's pinned cases with ONESHOT_EVIDENCE_DIR, ONESHOT_EVIDENCE_HEAD, ONESHOT_EPISODE "
+            "and ONESHOT_CONTRACT_PINS (a JSON list of [classname, name, file] triples). For a custom selector "
+            "you may declare after_measure_runner in oneshot-runner with bare {cases} (one JSON argument) and "
+            "{report} (one fresh JUnit XML path). The full command remains the fallback. "
+            "In evidence mode execute the designated assertions against this episode's "
             "fresh evidence for this build, write their actual JUnit results, and fail on missing evidence.\n" + extra)
 
 
@@ -234,9 +244,42 @@ def review_regression(spec: dict) -> list:
     return oneshot_slice._union_cases(oneshot_slice.merged_parts(spec), "review_cases")
 
 
-def review_problem(spec: dict, pins: list, selected: list, found: list, *, initial=None) -> str:
+def selector_problem(spec: dict, found: list | None, *, pinned=None) -> str:
+    """Check the offline selection. With pinned metadata alone the full gate still owes the actual results."""
+    tests = planned(spec)
+    assigned = oneshot_slice.current(spec).get("tests") or []
+    problems = sorted(set(assigned) - {t["id"] for t in tests})
+    initial = found if pinned is None else None
+    if pinned is None:
+        pinned = cases(spec, found)
+    selected = review_cases(spec, pinned)
+    if initial is None:
+        saved = spec["oneshot"].get("review_cases") or []
+        if mismatch := set(map(tuple, selected)) ^ set(map(tuple, saved)):
+            problems.append("설계와 고정된 review_cases가 다릅니다 — " + ", ".join("::".join(filter(None, c)) for c in sorted(mismatch)))
+    for t in tests:
+        if t.get("execution") != "review":
+            continue
+        name = t["test_name"]
+        if not any(named(name, c[1]) for c in selected) or (
+                found is not None and not any(named(name, c[1]) and c[3] != "skipped" for c in found)):
+            problems.append(f"{t['id']} ({name})")
+    if found is None:
+        prior = review_regression(spec)
+        if not (selected or prior):
+            problems.append("리뷰용으로 고정한 검사가 없다")
+        merged = oneshot_slice._union_cases(oneshot_slice.merged_parts(spec))
+        if set(map(tuple, prior)) - set(map(tuple, merged)):
+            problems.append("전체 검사에 고정되지 않은 리뷰 검사입니다.")
+    elif why := review_problem(spec, pinned, selected, found, initial=initial):
+        problems.append(why)
+    return "오프라인 리뷰 검사 구성 오류 — " + " / ".join(problems) if problems else ""
+
+
+def review_problem(spec: dict, pins: list, selected: list, found: list, *, initial=None, targeted=False) -> str:
     """The quick report must run exactly the selected pins, including earlier slices, once each."""
-    required = {tuple(p) for p in selected + review_regression(spec)}
+    prior = review_regression(spec)
+    required = {tuple(p) for p in selected + prior}
     if not required:
         return "리뷰용으로 고정한 검사가 없다"
     full = {tuple(p) for p in pins + oneshot_slice._union_cases(oneshot_slice.merged_parts(spec))} - required
@@ -244,6 +287,11 @@ def review_problem(spec: dict, pins: list, selected: list, found: list, *, initi
         return "리뷰 명령이 전체 전용 검사를 실행했다 — " + ", ".join(extra)
     if initial is None:
         return green(sorted(required), found)
+    if targeted:
+        # Changed files cannot prove earlier slices. The offline run must pass their pins outright.
+        if why := green(prior, found):
+            return why
+        required = {tuple(p) for p in selected}
     # Before implementation, compare red with red. A repin may already be green.
     def outcome(c):
         return "red" if c[3] in ("failure", "error") else c[3]

@@ -93,3 +93,15 @@ fn sidecar_logs_survive_relaunch_and_rotate() {
     assert_eq!(std::fs::metadata(dir.join("main.err.log.1")).unwrap().len(), 2_000_012);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn sidecar_port_picker_skips_browser_unsafe_ports() {
+    for bad in [80, 443, 5060, 5061, 6000, 6665, 6669, 6697, 10080] {
+        assert!(is_browser_unsafe_port(bad), "port {bad} must be blocked");
+    }
+    for ok in [17660, 48251, 5062, 10081] {
+        assert!(!is_browser_unsafe_port(ok), "port {ok} must be allowed");
+    }
+    let picked = free_browser_safe_port().unwrap();
+    assert!(!is_browser_unsafe_port(picked));
+}

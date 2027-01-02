@@ -37,7 +37,7 @@ const HINT: Record<string, string> = {
   tests: '설계로 계약 테스트를 쓴다. 혼자 돈다.',
   build: '계약 테스트를 통과하는 코드를 만든다. 리뷰가 거절하면 그 지적을 고친다. 혼자 돈다.',
   measure: 'PR 초안이 올라간다. 화면의 안내를 따라 진짜 계정과 주소를 넣고 [실측 시작]을 누른 뒤, 결과와 클립을 듣고 승인하거나 거절한다.',
-  review: '독립 리뷰가 그 코드와 승인한 실측을 본다. 거절하면 빌드가 고치고 다시 실측한다. 리뷰 루프의 라운드 상한에 닿으면 멈춘다.',
+  review: '독립 리뷰가 코드와 확인된 실행 결과를 대조합니다. 결함을 발견하면 빌드 단계에 수정을 요청합니다.',
   conflict: '빌더와 리뷰가 같은 곳에서 계속 맞설 때만 온다. 양쪽 근거를 보고 누구 쪽인지, 아니면 어떻게 할지 정한다.',
   split: '기능을 화면에 놓을 단위로 나눈다. 혼자 돈다.',
   board: '기능을 얼마나 자주 쓰는지 칸으로 옮기고, 첫 화면에서 하는 일을 한 줄로 적는다.',
@@ -57,7 +57,7 @@ const label = (now: Now) => (steps(now).find((s) => s.id === now.stage) ?? ALL[0
 type Now = {
   stage: string; name: string; sentence: string; models?: Partial<Models>; answering?: Record<string, Role | null>; kinds?: string[]
   working: boolean; stopped: boolean; waits: boolean; line?: string
-  active_slice?: string; slice_stopped?: boolean
+  active_slice?: string; slice_stopped?: boolean; reviewHead?: string | null
 }
 /** The run's own stages, and where it is among them. */
 const steps = (now: Now) => stagesOf(ALL, now.kinds).filter(s => s.id !== 'slices' || now.active_slice !== undefined || now.stage === 'slices')
@@ -74,7 +74,7 @@ const fromSpec = (s: SpecSummary): Now => ({
   working: !!s.working, stopped: !!s.stopped, waits: s.waits, active_slice: s.active_slice, slice_stopped: s.slice_stopped,
 })
 const fromView = (v: SpecView): Now => ({
-  ...fromSpec(v), sentence: v.oneshot.sentence, models: v.oneshot.models, answering: v.oneshot.answering,
+  ...fromSpec(v), reviewHead: v.oneshot.review_head, sentence: v.oneshot.sentence, models: v.oneshot.models, answering: v.oneshot.answering,
   line: [v.oneshot.attempts ? `${v.oneshot.attempts + 1}번째 시도` : '',
     v.stage === 'critique' && v.oneshot.critiques?.length ? `비평 ${v.oneshot.critiques.length}회차` : ''].filter(Boolean).join(' · '),
 })
@@ -208,12 +208,16 @@ export function OneshotWindow({ theme, onTheme }: { theme: 'dark' | 'light'; onT
   const done = specs.filter((s) => s.stage === 'done' && !s.active_slice).map((s) => ({ key: `spec:${s.repo}`, now: fromSpec(s) }))
   const row = (r: { key: string; now: Now }) => <Row key={r.key} now={r.now} on={picked === r.key} pick={() => pick(r.key)} />
 
+  const preview = current.stage === 'review' && current.reviewHead
+  const hint = preview
+    ? `독립 리뷰가 ${preview.slice(0, 8)}의 코드와 테스트에서 놓친 반례를 찾습니다. 결함이 있으면 자동으로 수정을 요청하고, 통과하면 전체 검사로 넘어갑니다.`
+    : HINT[current.stage]
   const lead = picked !== 'new' && (
     <div className="flex flex-col gap-1">
       <h2 className="flex flex-wrap items-center gap-2.5 font-heading text-[20px] font-semibold">
-        {label(current)} <Badge now={current} />
+        {preview ? '독립 사전 리뷰' : label(current)} <Badge now={current} />
       </h2>
-      {HINT[current.stage] && <p className="max-w-[44em] text-pretty text-muted-foreground">{HINT[current.stage]}</p>}
+      {hint && <p className="max-w-[44em] text-pretty text-muted-foreground">{hint}</p>}
     </div>
   )
 

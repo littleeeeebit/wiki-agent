@@ -19,14 +19,14 @@ from types import SimpleNamespace
 from common import masked
 
 from . import oneshot_desktop, oneshot_look, oneshot_needs, oneshot_runtime, oneshot_spec
-from .oneshot_device import MAX_TAPS, STATES
+from .oneshot_device import MAX_TAPS, capture_order, has_high
 
 VIEW = "window"
 PREFIX = "feature:"
 END_SECONDS = 30
 SETTLE_MS = 1000
 PROOF = 7   # how a look proves a `look` check: a look saved with another proves none of them
-LOOK_SECONDS = 30 * 60   # a whole look: every screen and state, the probes and the owed checks
+LOOK_SECONDS = 30 * 60   # maximum inactivity between capture steps
 TRY = "try"   # the one step a `sometimes` probe takes; a probe that does not show the feature misses this one
 MISSED = f"step {TRY}: its postcondition was not read"
 
@@ -144,20 +144,22 @@ class Launches:
         self.gate = gate   # held over each start's last stop check and its resume
         self.given = given or {}   # each secret by its `env`, `None` for one not given (`oneshot_needs.given_in`)
         self.began = time.monotonic()
-        # The start and the driver end at once on the owner's stop, and once the whole look is past its deadline:
-        # each operation has its own, and this bounds their sum.
+        self.last_progress = self.began
         self.halt = SimpleNamespace(is_set=lambda: stopped() or self.over())
 
+    def touch(self) -> None:
+        self.due()   # A late result cannot revive a stalled capture.
+        self.last_progress = time.monotonic()
+
     def over(self) -> bool:
-        return time.monotonic() - self.began > LOOK_SECONDS
+        return time.monotonic() - self.last_progress > LOOK_SECONDS
 
     def due(self) -> None:
-        """Stopped by the owner, or the look past its deadline: a slow program goes back to the build."""
+        """Check for an owner stop or a stalled capture, including during cleanup."""
 
         halted(self.stopped)
         if self.over():
-            raise ValueError(f"PC 앱 화면 검사가 {LOOK_SECONDS // 60}분 안에 끝나지 않았다 — 화면과 상태마다 띄우고 "
-                             "읽는 데 너무 오래 걸린다")
+            raise ValueError(f"PC 앱 화면 검사의 한 단계가 {LOOK_SECONDS // 60}분 안에 끝나지 않았다")
 
     def drive(self, sid: str, state: str, steps: list[dict], then=None) -> dict:
         """One start of the program opening `sid` in `state`, driven through `steps`: the driver's report. No
@@ -168,7 +170,7 @@ class Launches:
         import desktop_driver   # Windows only, as a PC app is
         import desktop_session
 
-        self.due()
+        self.touch()
         self.n += 1
         key = f"app{self.n}"
         launch, folder = self.build["launch"], Path(self.build["folder"])
@@ -185,8 +187,10 @@ class Launches:
         try:
             self.look.start(key, argv, folder / launch["cwd"], extra, halt=self.halt, ready=self.ready,
                             gate=self.gate)
+            self.touch()
             report = desktop_driver.drive(self.look, key, self.window, steps, settle_ms=SETTLE_MS,
                                           key=f"driver{self.n}", halt=self.halt, shoot=self.shoot)
+            self.touch()
             if then is not None:
                 report["observed"] = then(report, key)
         except desktop_session.Refused as exc:
@@ -212,6 +216,7 @@ class Launches:
             raise ValueError(f"얼린 PC 앱 빌드를 다시 읽지 못했다 — {exc}") from exc
         if why:
             raise ValueError(why)
+        self.touch()
         return report
 
 
@@ -247,7 +252,9 @@ def _look(spec: dict, build: dict, folder: Path, stopped, given: dict, hide: dic
                                   disposable=bool(hide), own=True) as session:
             given = {**given, **oneshot_runtime.shared_env(spec["repo"])}
             runs = Launches(session, build, size(spec["oneshot"]["profile"]), stopped, given=given)
-            found = inspect(runs, spec, folder, session.folder / "evidence", hide) + checks(runs, spec, build)
+            found = inspect(runs, spec, folder, session.folder / "evidence", hide)
+            if not has_high(found):
+                found += checks(runs, spec, build)
     except desktop_session.Refused as exc:
         raise RuntimeError(f"PC 앱 화면 검사의 데스크톱을 정리하지 못했다 — {exc}") from exc
     runs.due()   # its cleanup proven: a look that ended past its deadline is no pass either
@@ -372,31 +379,33 @@ def inspect(runs: Launches, spec: dict, folder: Path, evidence: Path, hide: dict
     o = spec["oneshot"]
     front, frequency = o["front"], o["frequency"]
     findings, anywhere, first, whole, hidden = [], set(), None, True, False
-    for s in front["screens"]:
+    for s, state, priority in capture_order(o, VIEW):
         kind = s.get("surface", VIEW)
-        for state in STATES:
-            report = runs.drive(s["id"], state, [])
-            found = desktop_driver.findings(report)
-            hwnd, why = surface(report, kind)
-            start = (report.get("states") or [None])[0]
-            if hwnd is not None and not (start and drawn(start, hwnd)):
-                hwnd = None   # the screen's window is evidence only once the state shows it, shot and read
-            file = next(sh["file"] for sh in start["shots"] if sh["hwnd"] == hwnd) if hwnd is not None else None
-            # The critic sends its pictures to a model: a start whose read text holds a secret is never kept.
-            if file and hide and (leaked := oneshot_needs.carried(texts(start), [], hide)):
-                found.append(oneshot_look.shown_secret(leaked))
-                file = None
-            if file:
-                shutil.copyfile(evidence / f"driver{runs.n}" / file, folder / f"{s['id']}-{VIEW}-{state}.png")
-            elif why or not found:
-                found.append(why or f"`{kind}` 화면의 창이 찍히지 않았다")
-            findings += [finding(s["id"], state, what) for what in found]
-            if start:   # presence counts off any read; absence only off reads that all completed
-                anywhere |= features(start, shown=False)
-                hidden |= partial(start, {w["hwnd"] for w in start["windows"]})
-            whole = whole and complete(report) and hwnd is not None
-            if s["primary"] and state == "full" and first is None:
-                first = (s, report, start, hwnd) if complete(report) and hwnd is not None else False
+        report = runs.drive(s["id"], state, [])
+        found = desktop_driver.findings(report)
+        hwnd, why = surface(report, kind)
+        start = (report.get("states") or [None])[0]
+        if hwnd is not None and not (start and drawn(start, hwnd)):
+            hwnd = None   # the screen's window is evidence only once the state shows it, shot and read
+        file = next(sh["file"] for sh in start["shots"] if sh["hwnd"] == hwnd) if hwnd is not None else None
+        # The critic sends its pictures to a model: a start whose read text holds a secret is never kept.
+        if file and hide and (leaked := oneshot_needs.carried(texts(start), [], hide)):
+            found.append(oneshot_look.shown_secret(leaked))
+            file = None
+        if file:
+            shutil.copyfile(evidence / f"driver{runs.n}" / file, folder / f"{s['id']}-{VIEW}-{state}.png")
+        elif why or not found:
+            found.append(why or f"`{kind}` 화면의 창이 찍히지 않았다")
+        findings += [finding(s["id"], state, what) for what in found]
+        if priority and has_high(findings):
+            return findings
+        if start:   # presence counts off any read; absence only off reads that all completed
+            anywhere |= features(start, shown=False)
+            hidden |= partial(start, {w["hwnd"] for w in start["windows"]})
+        captured = complete(report) and hwnd is not None
+        whole = whole and captured
+        if s["primary"] and state == "full" and first is None:
+            first = (s, report, start, hwnd) if captured else False
     out, shown, observed, probed = placement(runs, front, frequency, first)
     findings += out
     anywhere |= shown | observed   # a `never` control a probe saw is one too

@@ -368,10 +368,13 @@ class Request:
     vram_peak_gb: float = 0
     cpu: int = 1
     keys: tuple[str, ...] = ()
+    cpu_probe: bool = False
 
     def __post_init__(self):
         if self.compute not in ("none", "exclusive", "unknown") or type(self.cpu) is not int or self.cpu < 0:
             raise Refused("invalid compute or CPU demand")
+        if type(self.cpu_probe) is not bool or self.cpu_probe and (self.compute != "unknown" or self.vram_gb):
+            raise Refused("a CPU probe must be exclusive and have no VRAM minimum")
         for value in (self.ram_gb, self.vram_gb, self.ram_peak_gb, self.vram_peak_gb):
             if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
                 raise Refused("invalid memory demand")
@@ -380,10 +383,15 @@ class Request:
                 raise Refused("invalid resource key")
 
 
+def _probe(ticket):
+    return ticket.get("graphics_probe", ticket.get("cpu_probe", False))
+
+
 def _limits(ticket):
     demand = ticket["request"]
+    probe = demand["compute"] == "unknown" and _probe(ticket) is True
     return dict(ram_gb=demand["ram_gb"], vram_gb=demand["vram_gb"], default_floor=ticket["floor"],
-                check_vram=demand["compute"] != "none" or "VRAM" in _demand(demand),
+                check_vram=(demand["compute"] != "none" and not probe) or "VRAM" in _demand(demand), cpu_probe=probe,
                 ram_peak_gb=demand["ram_peak_gb"], vram_peak_gb=demand["vram_peak_gb"])
 
 
@@ -545,9 +553,9 @@ def _identifier(value):
 
 def _ticket(record, n):
     request = record["request"]
-    if set(request) != Request.__dataclass_fields__.keys() or not isinstance(request["keys"], list):
+    if set(request) != Request.__dataclass_fields__.keys() - {"cpu_probe"} or not isinstance(request["keys"], list):
         raise ValueError
-    Request(**request)
+    Request(**request, cpu_probe=_probe(record))
     if (record["ticket"] != n or type(record["serial"]) is not bool or type(record["floor"]) is not bool
             or type(record["bypasses"]) is not int or record["bypasses"] < 0 or not math.isfinite(record["since"])
             or not _valid(record["holder"]) or "version" in record and type(record["version"]) is not int):
@@ -702,11 +710,17 @@ def _reason_code(reason: str, compute: str) -> str:
         return "shared_data"
     if "desktop" in reason:
         return "shared_desktop"
-    if "RAM" in reason:
-        return "low_ram"
     if "VRAM" in reason:
         return "low_vram"
-    if reason in ("exclusive compute", "exclusive FIFO", "legacy exclusive") or "legacy" in reason:
+    if "RAM" in reason:
+        return "low_ram"
+    if "CPU slots" in reason:
+        return "low_cpu"
+    if reason == "legacy exclusive":
+        return "serial_wait"
+    if reason == "earlier ready":
+        return "queue_order"
+    if reason in ("exclusive compute", "exclusive FIFO"):
         return "unknown_profile" if compute == "unknown" else "busy_device"
     return "busy_device"
 
@@ -770,8 +784,13 @@ class Holder:
         phase = self.label.split(" ", 1)[0]
         owner["phase"] = owner["phase"] or (phase if phase in PHASES else "unknown")
         session = _identity(self.who["session"]) if _valid(self.who.get("session")) else None
+        # Older schedulers reject cpu_probe with a nonzero peak. They ignore graphics_probe and keep the floor.
+        request = asdict(self.request)
+        probe = request.pop("cpu_probe")
+        hint = "graphics_probe" if request["vram_peak_gb"] else "cpu_probe"
         return {"ticket": counter, "holder": self.me, "owner": owner, "session": session,
-                "serial": self.serial, "request": asdict(self.request), "floor": self.use_floor,
+                "serial": self.serial, "request": request, "floor": self.use_floor,
+                **({hint: True} if probe else {}),
                 "since": time.monotonic(), "bypasses": 0,
                 **({"version": self.version} if self.version is not None else {})}
 
@@ -1048,13 +1067,14 @@ class Holder:
                 return
             line = card = reason
             if reason == "legacy exclusive":
-                line = f"GPU 대기 중 — 앞에 {ahead}개 (place {self.counter})"
-                card = ahead or "GPU를 지금 쓰는 작업이 끝나기를 기다린다"
+                count = f" — 앞에 {ahead}개" if ahead else ""
+                line = f"단독 실행 작업 대기 중{count} (place {self.counter})"
+                card = ahead or "단독 실행 작업이 끝나기를 기다린다"
             elif reason.startswith("protocol "):
                 line = f"GPU 대기 중 — {reason}"
                 card = "다른 프로토콜 버전의 작업이 끝나기를 기다린다 — " + reason
             elif "RAM free" in reason or "RAM unavailable" in reason:
-                line = f"GPU job waits for free memory: {reason}"
+                line = f"Job waits for free memory: {reason}"
                 card = f"남는 메모리를 기다린다 — {reason}"
             elif reason.startswith("GPU lease waits"):
                 card = "앞 작업의 프로세스가 끝나기를 기다린다 — " + reason.partition(": ")[2]
@@ -1251,6 +1271,36 @@ class Holder:
             if self.stop_handle is not None:
                 K.CloseHandle(self.stop_handle)
                 self.stop_handle = None
+
+
+def _session_ticket(place, session_pid, keys):
+    try:
+        who = _read(place.with_suffix(".who"))
+        session = who.get("session") or {}
+        request = who.get("request") or {}
+        return ((session_pid and session.get("pid") == session_pid)
+                or keys.intersection(request.get("keys") or []))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def session_has_live_job(worktree: Path | str | None = None, *, session_pid: int | None = None,
+                         folder: Path | None = None) -> tuple[bool, str]:
+    """Only a held queue place proves liveness. Wrapper marks outlive commands."""
+    if os.name != "nt" or not (worktree or session_pid):
+        return False, ""
+    try:
+        root = folder or home()
+        # Shared ancestors are not the worktree: sibling projects have the same parent keys.
+        keys = set(conflicts(roots=[Path(worktree)])) if worktree else set()
+        keys = {k for k in keys if not k.startswith("parent:")}
+        keys.update(k.replace("root:", "parent:", 1) for k in tuple(keys))
+        for place in (root / "queue").iterdir():
+            if place.name.isdecimal() and probe(place) == "live" and _session_ticket(place, session_pid, keys):
+                return True, "gpu_job" if (root / "grants" / f"{place.name}.json").is_file() else "gpu_queue"
+    except (OSError, ValueError, Refused):
+        pass
+    return False, ""
 
 
 def probe(path: Path) -> str:

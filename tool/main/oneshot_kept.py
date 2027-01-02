@@ -20,9 +20,10 @@ from pathlib import Path
 import gate_resources
 from common import errorlog, masked
 
+from . import oneshot_exclusions as exclusions
 from .oneshot_chapter_engine import newest
 from .oneshot_storage import RUNNING
-from .oneshot_eval_view import SMOKE_DONE, SMOKE_KEYS, evaluation_view
+from .oneshot_eval_view import SMOKE_DONE, evaluation_view
 from .oneshot_evidence_files import committed as committed
 from .oneshot_evidence_files import MAX_CLIP, MAX_CLIPS, plain, staged, strict, written
 from .oneshot_measurement_evidence import (measured, next_mode, owner_approval, pre_latest, pre_passes,
@@ -89,7 +90,8 @@ LAUNCHER = frozenset({*DEV_ENV, "ONESHOT_DEV_LOCK_HASH", "ONESHOT_RUNTIME_TOOLS"
     "ONESHOT_LISTEN_RUN", "ONESHOT_LISTEN_HEAD", "ONESHOT_LISTEN_CONTEXT", "ONESHOT_LISTEN_CONTEXT_FILE", "ONESHOT_AGENT_DIR",
     "ONESHOT_LISTEN_PYTHON", "ONESHOT_LISTEN_CONSUMER_MODULE", "ONESHOT_INSPECTION", "ONESHOT_FOCUS_CASES",
     "ONESHOT_CHAPTER_ID", "ONESHOT_STAGE_IN", "ONESHOT_STAGE_OUT", "ONESHOT_STAGE_CACHE_DIR",
-    "ONESHOT_SHARED_RUNTIME", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD", "ONESHOT_EPISODE", "ONESHOT_MEASURE"})
+    "ONESHOT_SHARED_RUNTIME", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD", "ONESHOT_CONTRACT_PINS",
+    "ONESHOT_EPISODE", "ONESHOT_MEASURE"})
 
 
 def launched(name: str) -> bool:
@@ -400,10 +402,57 @@ SCRIPT_LOG = "oneshot-script-{}.log"   # an episode's measuring-script output in
 # -- The screen -------------------------------------------------------------------------------------------
 
 
-def next_step(o: dict, plan=None) -> str:
+def automated_pass(plan, run, *, spec=None):
+    """Only an active, non-revision slice may narrow the evidence for a new owner verdict."""
+    from . import oneshot_measure_scope, oneshot_slice
+
+    active = oneshot_slice.current(spec or {})
+    episodes = oneshot_measure_scope.slice_episodes(spec, plan) if active and not active.get("revision") else None
+    return automated_episodes_pass(plan, run, episodes)
+
+
+def automated_episodes_pass(plan, run, episodes):
+    """Check all evidence for the ordered episodes, or the entire plan when no scope was supplied."""
+    from . import oneshot_ear, oneshot_watch
+
+    if not plan or plan.get("during") or oneshot_ear.hears(plan) or oneshot_watch.watches(plan):
+        return False
+    # With clips enabled, the plan must explicitly declare both silent and no_video.
+    if plan.get("clips") and not (plan.get("listen") and plan.get("watch")):
+        return False
+    if any(run.get(k) for k in ("owner", "manual", "partial", "clips", "episode", "violations", "error", "input_error", "code")):
+        return False
+    metrics = plan.get("metrics") or []
+    if episodes is None:
+        episodes = sorted(plan.get("episodes") or [], key=lambda e: e.get("tier") != "replay")
+    else:
+        ids = {mid for e in episodes for mid in e["metrics"]}
+        metrics = [m for m in metrics if m["id"] in ids]
+        if {m["id"] for m in metrics} != ids:
+            return False
+    if not episodes or not metrics or any(m.get("person") or m.get("cost_tier") == "owner" for m in metrics):
+        return False
+    if any(e.get("listen") or e.get("watch") or (e.get("evaluation") or {}).get("gate") in ("owner", "ai_owner")
+           for e in episodes):
+        return False
+    done, rows = run.get("episodes") or [], run.get("metrics") or []
+    return ([e.get("id") for e in done] == [e["id"] for e in episodes]
+            and all(e.get("ok") is True and not e.get("error") for e in done)
+            and len(rows) == len(metrics)
+            and {m.get("id") for m in rows if m.get("ok") is True and not m.get("person")} == {m["id"] for m in metrics})
+
+
+def next_step(o: dict, plan=None, *, spec=None) -> str:
     if plan and plan.get("pre_measure") and not plan["episodes"]:
         return "review"
-    return "review" if ready_for_review(o) else next_mode(o)
+    if ready_for_review(o):
+        return "review"
+    mode = next_mode(o)
+    if mode == "owner" and not (o.get("fix") or o.get("defects_pending")):
+        last = o["measures"][-1]
+        if last.get("n") != o.get("measure_restart_after") and automated_pass(plan, last, spec=spec):
+            return "decide"
+    return mode
 
 
 def _live_fields(r: dict) -> dict:
@@ -429,9 +478,11 @@ def running_measurement(spec, number, halt):
             **({"episode": r["episode"]} if r.get("episode") else {})}
 
 
-def smoke_stage(root, stage, key, marker):
+def smoke_stage(root, stage, key, marker, *, allow_history=True):
     row = {"id": stage["id"], "owns": len(stage["owns"]), "minutes": stage["minutes"],
            "cached": False, "verified": bool(key), "log_tail": ""}
+    if not key and not allow_history:
+        return row
     folder = root / stage["id"]
     try:
         if not all(plain(p, stat.S_IFDIR) for p in (root.parent, root, folder)):
@@ -508,6 +559,7 @@ def shown(spec: dict) -> dict:
     """The measurement's plan and its inputs, given or not (never a secret's value), the runs, PR #1, and the
     measurement running now: its number, whose it is and when it started, or None while it is still being set up."""
 
+    from . import oneshot_smoke
     from .oneshot_measure import HALTS, has, input_plan, oneshot_spec   # it imports this module
 
     o = spec["oneshot"]
@@ -517,19 +569,19 @@ def shown(spec: dict) -> dict:
     if not plan and not (o.get("built_head") and (o.get("measures") or o.get("stage") == "measure")):
         return extra
     runs = [{k: v for k, v in m.items() if k != "folder"} for m in o.get("measures") or []]
+    if runs and not exclusions.current(o, runs[-1]) and runs[-1].get("status") == "owner":
+        runs[-1].update(status="stale", error="프로젝트 제외 결정 전의 확인 요청입니다.")
     running = running_measurement(spec, len(runs) + 1, HALTS.get(spec["repo"]))
     stage_test = newest(o, "stage_tests")
-    root = oneshot_spec.existing_folder(spec) / "smoke"
-    at, revision, keys = SMOKE_KEYS.get(root, (None, None, {}))
-    if at != head or revision != o.get("smoke_revision"):
-        keys = {}
-    smoke = [smoke_stage(root, s, keys.get(s["id"]), SMOKE_DONE)
+    root, keys = oneshot_smoke.cached_stages(spec, oneshot_spec.existing_folder(spec) / "smoke", head)
+    allow_history = "text_ts" not in (o.get("smoke_revision") or {})
+    smoke = [smoke_stage(root, s, keys.get(s["id"]), SMOKE_DONE, allow_history=allow_history)
              for s in (plan or {}).get("smoke", {}).get("stages", [])]
     return {**extra, "measure": {"plan": plan, "error": error, "runs": runs,
                         "stage_test": stage_summary(stage_test),
                         "pre_measure": pre_view(spec, plan, head, has),
                         "pr": o.get("pr" if o.get("active_slice") else "pr1"), "head": head,
-                        "next": next_step(o, plan), "running": running, "episode_from": o.get("episode_from"),
+                        "next": next_step(o, plan, spec=spec), "running": running, "episode_from": exclusions.episode(o),
                         "smoke_status": smoke, **evaluation_view(o, plan or {}, running)}}
 
 
@@ -602,6 +654,7 @@ def measured_text(o: dict, head: str) -> str:
         return ""
     approval = owner_approval(o)
     shown = {"metrics": m.get("metrics"), "notes": m.get("notes", ""), "owner": approval["owner"].get("note", ""),
+             **{k: m[k] for k in ("timings", "violations") if m.get(k)},
              **({"ear": m["ear"]} if m.get("ear") else {}), **({"eye": m["eye"]} if m.get("eye") else {})}
     if evidence:
         shown["pre_measure"] = evidence

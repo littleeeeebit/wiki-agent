@@ -763,6 +763,16 @@ def tracking():
             try:
                 yield ('data: {"kind": "delta", "text": "Working on the build.", "turn": "t1", "session_id": "s", '
                        '"seq": 0}\n\n')
+                if state["opened"] == 1:
+                    burst = [
+                        ("approval", "write", {"id": "a", "tool": "Write", "input": {"file_path": "file.txt"}}),
+                        ("approval", "ask", {"id": "q", "tool": "AskUserQuestion", "input": {"questions": [asks]}}),
+                        *(("tool", f"step-{i}", {"diff": "+change"}) for i in range(118)),
+                        *(("delta", f"[{i}]", {}) for i in range(200)),
+                    ]
+                    for seq, (kind, text, meta) in enumerate(burst, 1):
+                        event = dict(kind=kind, text=text, meta=meta, turn="t1", session_id="s", seq=seq)
+                        yield f"data: {json.dumps(event)}\n\n"
                 while True:   # a turn awaiting an answer: the stream stays open until the browser lets go
                     await asyncio.sleep(0.1)
             finally:
@@ -829,6 +839,13 @@ def tracking():
 
         pick("a-run")
         expect(trail).to_contain_text("Working on the build.")
+        expect(trail).to_contain_text("".join(f"[{i}]" for i in range(200)))
+        tools = trail.locator("details.tool-output summary")
+        expect(tools).to_have_text([f"step-{i}" for i in range(78, 118)])
+        expect(trail.get_by_role("button", name="허용", exact=True)).to_be_enabled()
+        expect(trail.get_by_text(repaired)).to_be_visible()
+        trail.get_by_role("button", name="앞선 단계 78개 보기").click()
+        expect(tools).to_have_text([f"step-{i}" for i in range(118)])
         expect(record).to_contain_text("시도2 / 3")
         settled(1)
         pick("b-run")
@@ -936,8 +953,11 @@ def phone_round():
                 act = path.removeprefix("oneshot/spec/phone-demo/")
                 posted.append((act, await request.json()))
                 if act == "phone":
+                    pick = posted[-1][1]
                     views["phone-demo"] = {**android, "working": "phone", "waits": False, "worktree": "C:/fixture/phone",
-                                           "oneshot": {**android["oneshot"], "phone": {"status": "running", "serial": "R5CR10ABCDE"}}}
+                                           "oneshot": {**android["oneshot"], "phone": {"status": "running", **pick}}}
+                elif act == "phone/stop":
+                    views["phone-demo"] = android
             return views["phone-demo"]
         if path == "mobile/status":
             return {"local": True}
@@ -955,21 +975,28 @@ def phone_round():
         side = page.get_by_role("complementary", name="연결된 휴대폰")
         go = side.get_by_role("button", name="이 휴대폰에서 검사")
         expect(go).to_be_disabled()
+        running = page.get_by_role("region", name="휴대폰 회차", exact=True)
+        with page.expect_response(lambda r: r.request.method == "POST"):
+            side.get_by_role("button", name="휴대폰 대신 에뮬레이터로 검사").click()
+        assert not listed and posted[-1] == ("phone", {"serial": "", "keep": False, "emulator": True}), posted
+        expect(running).to_contain_text("관리 에뮬레이터에서 화면과 시나리오를 검사하는 중이다.")
+        running.get_by_role("button", name="멈춤").click()
+        expect(go).to_be_disabled()
         phones["devices"] = []
         side.get_by_role("button", name="휴대폰 찾기").click()
         expect(side).to_contain_text("다른 ADB 서버")
         phones["devices"] = [{"serial": "R5CR10ABCDE", "state": "device", "model": "SM G991N"},
                              {"serial": "ZY22", "state": "unauthorized", "model": ""}]
         side.get_by_role("button", name="다시 찾기").click()
-        expect(side.get_by_role("radio", name=re.compile("ZY22"))).to_be_disabled()
-        expect(side).to_contain_text("USB 디버깅을 허용한다")
+        unauthorized = side.get_by_role("radio", name=re.compile("ZY22"))
+        expect(unauthorized).to_be_disabled()
+        expect(unauthorized).to_have_accessible_name(re.compile("USB ZY22 휴대폰 화면에서 디버깅을 허용한다"))
         side.get_by_role("radio", name=re.compile("SM G991N")).check()
         side.get_by_role("checkbox", name="통과하면 앱을 휴대폰에 남긴다").check()
         expect(go).to_be_enabled()
         with page.expect_response(lambda r: r.request.method == "POST"):
             go.click()
-        assert posted[-1] == ("phone", {"serial": "R5CR10ABCDE", "keep": True}), posted
-        running = page.get_by_role("region", name="휴대폰 회차", exact=True)
+        assert posted[-1] == ("phone", {"serial": "R5CR10ABCDE", "keep": True, "emulator": False}), posted
         expect(running).to_contain_text("R5CR10ABCDE")
         running.get_by_role("button", name="멈춤").click()
         page.wait_for_timeout(300)
@@ -1064,7 +1091,7 @@ def build_confirmation():
     stack = [*({"part": p, "choice": c, "why": "주인이 골랐다", "status": "confirmed"} for p, c in parts),
              {"part": "build", "choice": CHOICE, "why": "주인이 골랐다", "status": "assumed", "tools": tools}]
     view = run("pc-demo", "spec", waits=True, kind="desktop", kinds=["desktop"])
-    view["oneshot"] |= {"intent": {"kind": "desktop", "kinds": ["desktop"]}, "stack": stack,
+    view["oneshot"] |= {"run": "0123456789abcdef", "intent": {"kind": "desktop", "kinds": ["desktop"]}, "stack": stack,
                         "talk": [{"role": "agent", "text": "빌드와 도구는 옆의 버튼으로 확정한다.", "choices": None}]}
     posted: list = []
     fake = FastAPI()
@@ -1076,6 +1103,9 @@ def build_confirmation():
         if path.startswith("oneshot/spec/pc-demo"):
             if request.method == "POST":
                 posted.append((path.removeprefix("oneshot/spec/pc-demo/"), await request.json()))
+                if path.endswith("/exclusions"):
+                    view["oneshot"]["source_exclusions"] = [{"ts": 5, "terms": posted[-1][1]["terms"], "env": ["OLD_TOKEN"]}]
+                    view["exclusion_conflict"] = "R2에 이전 서비스가 남아 있습니다."
             return view
         if path == "mobile/status":
             return {"local": True}
@@ -1094,6 +1124,16 @@ def build_confirmation():
         shown = page.get_by_text("cargo tauri build", exact=False).first
         assert shown.inner_text() == CHOICE, shown.inner_text()   # the quoted path's two spaces and the second line
         assert posted == [("build", {"part": "build", "choice": CHOICE, "tools": tools})], posted
+        page.get_by_text("프로젝트 전체 제외", exact=True).click()
+        register = page.get_by_role("button", name="전체 제외 등록")
+        expect(register).to_be_disabled()
+        page.get_by_label("제외할 이름").fill("이전 서비스, old.example")
+        with posting(page):
+            register.click()
+        assert posted[-1] == ("exclusions", {"run": "0123456789abcdef", "terms": ["이전 서비스", "old.example"]})
+        expect(page.get_by_text("함께 차단된 환경 변수 · OLD_TOKEN")).to_be_visible()
+        expect(page.get_by_text("R2에 이전 서비스가 남아 있습니다.", exact=False)).to_be_visible()
+        expect(register).to_be_disabled()
         view["oneshot"]["talk"] = [{"role": "agent", "text": "하나 더 묻는다.", "choices": {
             "question": "창을 늘 맨 위에 둘까?", "options": [{"label": "예"}, {"label": "아니오"}]}}]
         page.reload()
@@ -1185,7 +1225,7 @@ def measurement():
             (taken, release), read = slow.pop(), copy.deepcopy(views["measure-demo"])
             taken.set()
             await asyncio.to_thread(release.wait, 10)
-            return JSONResponse(read, headers={"x-late": "1"})
+            return read
         if path.startswith("oneshot/spec/measure-demo"):
             v = views["measure-demo"]
             if request.method in ("POST", "DELETE"):
@@ -1215,6 +1255,9 @@ def measurement():
                     views["measure-demo"] = v = {**v, "stage": "conflict", "measure": None, "oneshot": {**v["oneshot"],
                         "reviews": [{"verdict": "refuse", "head": head, "findings": []}], "conflicts": [
                         {"key": "chunking", "area": "chunking", "why": "answered",
+                         "arbiter_options": [
+                             {"label": "중복 제거", "summary": "겹친 부분을 없앤다", "keep": "review", "note": "중복 제거"},
+                             {"label": "지연 최소화", "summary": "기존 간격을 유지한다", "keep": "build", "note": "간격 유지"}],
                          "findings": [{"location": "ingest.py:40", "severity": "P1", "reason": "조각이 겹친다"}],
                          "answers": [{"round": 2, "location": "ingest.py:40", "evidence": "겹침은 R8 지연 때문이다",
                                       "test": "tests/test_ingest.py::test_overlap", "breaks": ["R8"]}]}]}}
@@ -1485,34 +1528,33 @@ def measurement():
             expect(board).to_contain_text("최근 단독 테스트")
         views["measure-demo"]["measure"].pop("stage_test")
         # The server starts a measurement of its own while this screen polls nothing (it last read an idle run):
-        # the feed's announcement alone takes the start button away, and gives it back when that run ends. A read
-        # of the idle run sent just before, answering late, never brings the button back over the newer one.
+        # the feed alone takes the start button away, and gives it back when that run ends. While the idle
+        # read is held, notifications queue one follow-up so the idle reply cannot arrive after a newer one.
         taken, release = threading.Event(), threading.Event()
+        polls = []
+
+        def track_read(request):
+            if request.url.endswith("/api/oneshot/spec/measure-demo"):
+                polls.append(release.is_set())
+
+        page.on("request", track_read)
         slow.append((taken, release))
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
         assert taken.wait(10)   # that read has the idle run in hand
         views["measure-demo"]["working"] = "measure"
         views["measure-demo"]["measure"]["running"] = {"n": 1, "mode": "auto", "ts": time.time() - 20,
                                                        "cut": time.time() + 900, "ended": False}
-        page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+        page.evaluate("""() => {
+            window.dispatchEvent(new Event('spec-changed'))
+            window.dispatchEvent(new Event('spec-changed'))
+            return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+        }""")
+        release.set()
         expect(page.get_by_role("region", name="실측 중")).to_be_visible()
         expect(board.get_by_role("button", name="실측 멈추고 개발자 점검 창 열기")).to_be_enabled()
         expect(start).to_have_count(0)
-        # The screen has had the idle answer once its body is read and the app's handler after it has run: marked
-        # a task after the parse (the handler is a microtask on it), then two frames for React to commit.
-        page.evaluate("""() => {
-            const json = Response.prototype.json
-            window.lateRead = false
-            Response.prototype.json = function () {
-                const late = this.headers.get('x-late') === '1'
-                return json.call(this).then((v) => { if (late) setTimeout(() => { window.lateRead = true }); return v })
-            }
-        }""")
-        release.set()   # only now, with the running run on screen, does the idle answer arrive
-        page.wait_for_function("window.lateRead === true")
-        page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
-        expect(page.get_by_role("region", name="실측 중")).to_be_visible()
-        expect(start).to_have_count(0)
+        page.remove_listener("request", track_read)
+        assert polls == [False, True], polls
         # Automatic PC measurements open on the owner's screen and follow the owner's sound setting.
         views["measure-demo"]["measure"]["plan"]["app"] = {"run": {"program": "app.exe"}}
         page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
@@ -1572,9 +1614,10 @@ def measurement():
             page.get_by_role("button", name="승인 — 리뷰로").click()
         assert posted[-1] == ("measure/decide", {"head": head, "n": 1, "approve": True, "note": "목소리가 자연스럽다"}), posted
         send = page.get_by_role("button", name="결정 보내기")
+        page.get_by_text("기술 근거 보기", exact=False).click()
         expect(page.get_by_text("겹침은 R8 지연 때문이다")).to_be_visible()
         expect(send).to_be_disabled()
-        page.get_by_role("radio", name=re.compile("직접 정함")).check()
+        page.get_by_role("radio", name=re.compile("직접 방향 지시")).check()
         expect(send).to_be_disabled()   # the owner's own ruling needs words
         page.get_by_label("chunking 메모").fill("겹침을 반으로 줄인다")
         with posting(page):
@@ -1692,6 +1735,76 @@ def board_and_ui_reuse():
         browser.close()
     print("PASS: a tall Tell/research block never crushes the Feature Board, and submitting the board opens the reused "
           "[화면 개선] studio without a before column")
+
+
+def redesign():
+    """Only a confirmed redesign returns to the existing board. A worker starting closes a stale dialog."""
+    fake = FastAPI()
+    posted = []
+
+    def stage(name, **fields):
+        result = run("demo", name, waits=True, **fields)
+        result["oneshot"]["features"] = FEATURES
+        return result
+
+    view = stage("phone")
+
+    @fake.api_route("/api/{path:path}", methods=["GET", "POST"])
+    async def api(path: str, request: Request):
+        nonlocal view
+        if path == "mobile/status":
+            return {"local": True}
+        if path == "oneshot-specs":
+            return {"specs": [{k: view[k] for k in ("repo", "stage", "working", "stopped", "waits")}]}
+        if path == "oneshot/spec/demo":
+            return view
+        if path == "oneshot/spec/demo/ui/redesign" and request.method == "POST":
+            posted.append(await request.json())
+            view = stage("board")
+            view["board"]["frequency"]["export"] = "rarely"
+            return view
+        return fixture(path, request.method)
+
+    with oneshot_window(fake) as page:
+        def show(next_view):
+            nonlocal view
+            view = next_view
+            page.evaluate("window.dispatchEvent(new Event('spec-changed'))")
+
+        button = page.get_by_role("button", name="화면 설계부터 다시 하기")
+        modal = page.get_by_role("dialog", name="기능 보드로 돌아갈까요?")
+        expect(page.get_by_role("complementary", name="연결된 휴대폰").get_by_role(
+            "button", name="화면 설계부터 다시 하기")).to_be_visible()
+        button.click()
+        expect(modal).to_contain_text("백엔드와 핵심 기능")
+        modal.get_by_role("button", name="취소").click()
+        expect(modal).to_have_count(0)
+        show(stage("pc", pc_plan={"checks": [], "starts": [], "captures": []}))
+        expect(page.get_by_role("complementary", name="승인")).to_be_visible()
+        expect(button).to_be_visible()
+        sheet = stage("r3", r3_sheet="# 완성된 화면", r3_items=["S1"])
+        sheet["oneshot"]["r3"] = {"round": 1, "decisions": {}, "marks": {}}
+        show(sheet)
+        expect(page.get_by_role("region", name="R3 시트")).to_be_visible()
+        expect(button).to_be_visible()
+        show({**sheet, "oneshot": {**sheet["oneshot"], "features": []}})
+        expect(button).to_have_count(0)
+        show(stage("build-front", stopped={"reason": "gate", "detail": "빌드 실패"}))
+        button.click()
+        expect(modal).to_be_visible()
+        show(stage("build-front", working="build-front"))
+        expect(modal).to_have_count(0)
+        expect(button).to_have_count(0)
+        assert not posted
+        show(stage("critique", stopped={"reason": "critique", "detail": "화면 검토 중단"}))
+        button.click()
+        with posting(page):
+            modal.get_by_role("button", name="기능 보드로 돌아가기").click()
+        board = page.get_by_role("region", name="기능 보드")
+        expect(board.get_by_role("button", name="내보내기 — 드물게 쓴다")).to_be_visible()
+        expect(page.get_by_role("img", name="보드로 정해지는 첫 화면")).to_contain_text("오늘 쓴 돈")
+        expect(button).to_have_count(0)
+        assert posted == [{}]
 
 
 def slice_workflow():
@@ -2058,6 +2171,7 @@ def test_oneshot_browser():
     build_confirmation()
     measurement()
     board_and_ui_reuse()
+    redesign()
     slice_workflow()
     resource_guard_and_phases()
 

@@ -16,6 +16,7 @@ FILE = RAW / "errors.jsonl"
 _lock = threading.Lock()
 _logger = None
 SECRET_KEY = r"(?:access[_-]?token|refresh[_-]?token|api[_-]?key|password|secret)"
+SECRET_TOKEN = re.compile(r"\b(?:sk-[\w-]+|gh[pousr]_[\w]+|github_pat_[\w]+|AIza[\w-]{25,})\b")
 
 
 class FileHandler(RotatingFileHandler):
@@ -30,7 +31,7 @@ def redact(text: str) -> str:
         if len(value) >= 8 and any(key in name.upper() for key in ("TOKEN", "SECRET", "PASSWORD", "API_KEY")):
             text = text.replace(value, "[redacted]")
     text = re.sub(r"(?i)(Bearer\s+)[\w.\-]+", r"\1[redacted]", text)
-    text = re.sub(r"\b(?:sk-[\w-]+|gh[pousr]_[\w]+|github_pat_[\w]+)\b", "[redacted]", text)
+    text = SECRET_TOKEN.sub("[redacted]", text)
     text = re.sub(rf'''(?i)({SECRET_KEY}["\s]*[:=]\s*)(["'])(?:\\(?:[\s\S]|$)|(?!\2)[^\\])*(?:\2|$)''',
                   r"\1\2[redacted]\2", text)
     return re.sub(rf'(?i)({SECRET_KEY}[\"\s]*[:=]\s*[\"\']?)[^\s\"\',}}]+',

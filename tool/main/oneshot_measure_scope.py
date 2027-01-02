@@ -7,6 +7,7 @@ Imports only stdlib and `oneshot_slice` so `oneshot_budget_view`, `oneshot_fix`,
 from __future__ import annotations
 
 import json
+from pathlib import PurePosixPath
 from typing import Iterable
 
 from . import oneshot_slice
@@ -218,8 +219,14 @@ def _expand_retry_deps(plan: dict, selected: set[str]) -> set[str]:
 
 
 def _expand_episode_deps(plan: dict, selected: set[str], *, follow_chapters: bool) -> list[dict]:
-    expanded = _expand_chapter_deps(plan, selected) if follow_chapters else set(selected)
-    expanded = _expand_retry_deps(plan, expanded)
+    expanded = set(selected)
+    while True:
+        before = len(expanded)
+        if follow_chapters:
+            expanded = _expand_chapter_deps(plan, expanded)
+        expanded = _expand_retry_deps(plan, expanded)
+        if len(expanded) == before:
+            break
     return [e for e in plan.get("episodes") or [] if isinstance(e, dict) and str(e.get("id")) in expanded]
 
 
@@ -265,13 +272,81 @@ def _slice_selected_episode_ids(plan: dict, episodes: list[dict], needed_reqs: s
     }
 
 
+def _new_defect(o, approved, *slices):
+    since = approved["owner"].get("ts") or approved.get("ts") or 0
+    return o.get("defects_pending") or any(
+        w.get("defect") and (not w.get("ts") or w["ts"] > since)
+        and (not w.get("slice") or w["slice"] in slices) for w in o.get("told") or [])
+
+
+def review_approval(o, plan):
+    """The build records ancestry once. Recheck owner intent at both selection and handoff."""
+    repair = o.get("build_repair") or {}
+    if repair.get("kind") != "review" or repair.get("head") != o.get("built_head") or not repair.get("approved_head"):
+        return None
+    last = next((m for m in reversed(o.get("measures") or []) if m.get("owner")), None)
+    if (not last or last["head"] != repair["approved_head"] or last["owner"].get("approve") is not True
+            or last.get("status") not in ("owner", "passed") or last.get("partial") or last.get("manual")
+            or last.get("error") or last.get("violations") or _new_defect(o, last, o.get("active_slice")) or not plan
+            or plan.get("display_only") or plan.get("during") or any(m.get("person") for m in plan.get("metrics") or [])):
+        return None
+    if any(PurePosixPath(p).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".wav",
+                                                ".mp3", ".flac", ".ogg", ".mp4", ".webm", ".mov", ".css"}
+           for p in repair["files"]):
+        return None
+    return last
+
+
+def _review_episodes(spec, plan, episodes):
+    from .oneshot_kept import automated_pass
+    o = spec["oneshot"]
+    approved = review_approval(o, plan)
+    if not approved or not plan.get("chapters"):
+        return episodes
+    # Validate the previous approval before applying this repair's narrower scope.
+    prior = {**spec, "oneshot": {**o, "build_repair": None}}
+    if not automated_pass(plan, {**approved, "owner": None}, spec=prior):
+        return episodes
+    selected = _deferred_episodes(spec)
+    for path in o["build_repair"]["files"]:
+        owners = {c["episode"] for c in plan["chapters"]
+                  if any(PurePosixPath(path).full_match(g) for g in c.get("owns") or [])}
+        if not owners or path == ".wiki/measure.json":
+            return episodes
+        selected.update(owners)
+    return _expand_episode_deps(plan, selected, follow_chapters=True) or episodes
+
+
+def speculative_episodes(spec, plan):
+    """Replay the failure, its prerequisites, and every invariant used for comparison."""
+    o = spec["oneshot"]
+    last = o["measures"][-1]
+    metrics = set((o.get("best_measured") or {}).get("passed_metrics", []))
+    metrics.update(m["id"] for m in last.get("metrics", []) if m.get("ok") is False and m.get("id"))
+    scoped = slice_episodes(spec, plan)
+    selected = {e["id"] for e in scoped if e.get("tier") == "replay" or e["id"] == last.get("episode")
+                or metrics.intersection(e["metrics"])}
+    episodes = _expand_episode_deps({**plan, "episodes": scoped}, selected, follow_chapters=True)
+    # A speculative branch cannot ask for an owner decision or run a shared media evaluator.
+    if any(_episode_needs_owner(plan, e) or (e.get("evaluation") or {}).get("target", "metrics") != "metrics"
+           or (e.get("evaluation") or {}).get("inspection") for e in episodes):
+        return []
+    return episodes
+
+
 def slice_episodes(spec: dict, plan: dict | None) -> list[dict]:
     """Episodes in scope for the active slice or measurement fix (unsliced runs keep all episodes)."""
+    return sorted(_lane_episodes(spec, plan), key=lambda e: e.get("tier") != "replay")
+
+
+def _lane_episodes(spec, plan):
     episodes = list((plan or {}).get("episodes") or [])
     if not episodes or not isinstance(plan, dict):
         return []
+    if (spec.get("oneshot") or {}).get("build_repair") and (selected := _review_episodes(spec, plan, episodes)) != episodes:
+        return selected
     active = oneshot_slice.current(spec)
-    if not active:
+    if not active or active.get("revision"):
         return episodes
     if active.get("resume_slice"):
         if (scoped := _fix_episodes(spec, plan, fix_measure_context(spec, plan))) is not None:
@@ -291,7 +366,7 @@ def slice_episodes(spec: dict, plan: dict | None) -> list[dict]:
 def metric_in_slice_scope(spec: dict, metric: dict, plan: dict | None = None) -> bool:
     """True when `metric` is judged for the active lane (False only when exclusively owned by future slices)."""
     active = oneshot_slice.current(spec)
-    if not active:
+    if not active or active.get("revision"):
         return True
     merged_ids = {s["id"] for s in oneshot_slice.merged(spec)}
     if active.get("resume_slice"):
@@ -322,14 +397,60 @@ def annotate_metrics(spec: dict | None, found: dict, plan: dict | None = None) -
     return found
 
 
+def _same_automated_pass(plan, episodes, run):
+    from .oneshot_kept import automated_episodes_pass
+
+    if (run.get("ear") or run.get("eye") or not automated_episodes_pass(plan, run, episodes)
+            or any(e.get("owner") or e.get("ear") or e.get("eye") for e in run["episodes"])):
+        return False
+    metrics = {m["id"]: m for m in plan["metrics"]}
+    for row in run["metrics"]:
+        metric = metrics[row["id"]]
+        # The server stores the criteria alongside each result. JSON distinguishes true from 1.
+        if not metric.get("pass") or json.dumps({k: row.get(k) for k in metric}, sort_keys=True) != json.dumps(metric, sort_keys=True):
+            return False
+    return True
+
+
+def _build_fix_approval(spec, fix, plan, record):
+    from .oneshot_measurement_evidence import build_fix_source, missing_evidence
+
+    o = spec["oneshot"]
+    approved = build_fix_source(o, fix["slice"])
+    if (not approved or not approved.get("head") or not approved.get("n") or approved.get("status") not in ("owner", "passed")
+            or not plan or plan.get("display_only") or o.get("revision") or _new_defect(o, approved, fix["id"], fix["slice"])
+            or any(m.get("owner") and not m["owner"].get("reused_from") for m in o.get("measures") or [])
+            or record.get("mode") != "auto" or not record.get("head") or record["head"] != o.get("built_head")
+            or missing_evidence(o, record)):
+        return None
+    episodes = slice_episodes(spec, plan)
+    if (any((e.get("evaluation") or {}).get("target", "metrics") != "metrics" for e in episodes)
+            or not _same_automated_pass(plan, episodes, {**approved, "owner": None})
+            or not _same_automated_pass(plan, episodes, record)):
+        return None
+    return {**approved["owner"], "reused_from": {"slice": fix["slice"], "head": approved["head"],
+                                                "n": approved["n"], "reason": "build_fix_pass"}}
+
+
 def inherited_fix_approval(spec: dict, plan: dict | None, record: dict) -> dict | None:
-    """Inherit the target slice's owner approval when an automated-only measurement fix passes."""
+    """Reuse the original owner decision for an eligible automated repair."""
+    from .oneshot_kept import automated_episodes_pass
+    o = spec["oneshot"]
+    if (o.get("build_repair") or {}).get("kind") == "review":
+        approved = review_approval(o, plan)
+        if not approved or record.get("head") != o.get("built_head") or record.get("status") != "passed" or record.get("mode") != "auto":
+            return None
+        if not automated_episodes_pass(plan, record, slice_episodes(spec, plan)):
+            return None
+        return {**approved["owner"], "reused_from": {"head": approved["head"], "n": approved["n"], "reason": "review_fix_pass"}}
     fix = oneshot_slice.current(spec)
-    if not fix.get("resume_slice"):
+    if not fix.get("resume_slice") or fix.get("revision"):
         return None
     if record.get("status") != "passed" or record.get("ear") or record.get("eye"):
         return None
     ctx = fix_measure_context(spec, plan)
+    if ctx["worker"] == "build":
+        return _build_fix_approval(spec, fix, plan, record)
     if not ctx["is_measure_fix"] or ctx["needs_owner"]:
         return None
     target = oneshot_slice.find(spec, str(fix.get("slice") or ""))

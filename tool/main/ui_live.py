@@ -330,7 +330,8 @@ def served(entry: dict, repo: Path, run: dict, item: dict) -> None:
     path = ui_candidates.place(repo, run["id"], item)
     head = entry.get("head")
     if head:
-        path = path.with_name(f"ui-result-{uuid.uuid4().hex}")
+        # Direct children of the worktree root are user tasks, even when detached.
+        path = path.parent / ".previews" / uuid.uuid4().hex
     try:
         if _stage(entry, repo, run, item, path, head):
             if head:

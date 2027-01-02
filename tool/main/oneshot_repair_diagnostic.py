@@ -10,6 +10,7 @@ from pathlib import Path, PureWindowsPath
 import gpu_queue
 from common import shell
 
+from . import oneshot_convergence_pause as pause
 from . import oneshot_contract, oneshot_kept, oneshot_measure_app, specs
 
 PIN = ["vtuber-core::contract", "test_cached_background_repair_diagnostic_requires_complete_independent_evidence",
@@ -187,7 +188,7 @@ def prepare(path: Path, run, spec: dict, head: str) -> dict:
     out, receipt = folder / "producer", folder / "completed.json"
     report, junit = out / "diagnostic.json", folder / "gate.xml"
     check_candidate()
-    with gpu_queue.launched("T156", run.halt, say=lambda s: specs.note(run, s),
+    with pause.launched(spec["repo"], "T156", run.halt, say=lambda s: specs.note(run, s),
                             request=_t156_request(path, data)) as holder, gpu_queue.grant_scope(holder):
         check_candidate()
         auth, ledger = authority(data, spec)
@@ -220,7 +221,7 @@ def prepare(path: Path, run, spec: dict, head: str) -> dict:
             raise MissingHistory("T156 진단 준비 중 제품의 승인 등록이 달라졌습니다")
         env, hide = oneshot_measure.env_of(spec, oneshot_measure.planned(path, spec, head))
         env.update(adapter_env())
-        for name in (EVIDENCE, "ONESHOT_EPISODE", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD"):
+        for name in (EVIDENCE, "ONESHOT_EPISODE", "ONESHOT_EVIDENCE_DIR", "ONESHOT_EVIDENCE_HEAD", "ONESHOT_CONTRACT_PINS"):
             env.pop(name, None)
 
         def execute(argv):
@@ -286,6 +287,8 @@ def gate_commands(path: Path, run, spec: dict, commands: list[str], candidate: s
     producer = prepare(path, run, spec, candidate)
     if not producer["ok"] or len(commands) == 1:
         return producer, []
+    if spec["oneshot"].get("stage") == "build-front":
+        return producer, commands[1:]   # already split from the validated backend prefix
     suffixes = []
     for command in commands[1:]:
         if command == backend:

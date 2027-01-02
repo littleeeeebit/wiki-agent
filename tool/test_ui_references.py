@@ -235,6 +235,7 @@ def test_identified_reviews_before_removing_checkout_and_commits_only_kept_pages
         if w.phase == "identity":
             return concepts(text)
         assert tools == "WebSearch,WebFetch" and images == (tmp_path / "good.png", tmp_path / "poor.png")
+        assert "without web lookups" in text and "At most 4 web lookups total across all replacements" in text
         return review(verdict("1.1", "keep"), verdict("2.1", "drop"))
 
     turns.side_effect = answer
@@ -266,6 +267,8 @@ def test_fatal_diagnostics_override_keep_and_empty_runs_skip_review(tmp_path, tu
         assert refs.curate_references(w, {}, [], cs, tmp_path, "", shoot=Mock()) == cs
     turns.assert_not_called()
     assert refs.curate_references(w, {}, [], bad, tmp_path, "", shoot=Mock()) == empty
+    assert turns.call_count == 1 and turns.call_args.kwargs["tools"] == "WebSearch,WebFetch"
+    assert "At most 4 web lookups total across all replacements" in turns.call_args.args[2]
     w.halt.set()
     with pytest.raises(refactor.Stop, match="cancelled"):
         refs.curate_references(w, {}, [], empty, tmp_path, "", shoot=Mock())

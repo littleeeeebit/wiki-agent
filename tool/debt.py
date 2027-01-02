@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE))
 
 import debt_ast  # noqa: E402
 from common.process import background_options  # noqa: E402
+from common.source_paths import CODE  # noqa: E402
 
 RATCHET = ".wiki/ratchet.json"
 SUPPORTED_VERSIONS = (1, 2)
@@ -24,8 +25,6 @@ MAX_VERSION = max(SUPPORTED_VERSIONS)
 CAPS = {"new_file_max_lines": 800, "test_file_max_lines": 1500}
 ARTIFACT_BYTES = 256 * 1024
 ARTIFACTS = frozenset(".snap .json .txt .csv .html .xml .yaml .yml".split())
-CODE = frozenset(".py .pyi .ts .tsx .js .jsx .mjs .cjs .vue .svelte .swift .kt .kts .java .scala .go .rs .rb .php "
-                 ".cs .c .h .cc .cpp .hpp .m .mm .dart .lua .sh .ps1".split())
 WINDOW = 6          # significant lines in a row that count as one duplicated block
 CHURN_DAYS = 180
 IMPORT = re.compile(r"(import|from|#include|using|use|require|package)\b")

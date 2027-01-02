@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import time
 from pathlib import Path
 
@@ -72,7 +73,7 @@ def pictures(spec: dict, n: int) -> tuple[list[Path], list[str]]:
         full = len(views) * len(o["front"]["screens"])
         for s in o["front"]["screens"]:
             for v in views:
-                ref = f"{s['id'][1:]}-{1920 if v == 'desktop' else 375}.png"
+                ref = f"{s['id'][1:]}-{1920 if v in ('desktop', 'window') else 375}.png"
                 refs[ref] = ADOPTED_SHOT(ui.get("repo", spec["repo"]), ui["run_id"], ref) if ADOPTED_SHOT else None
         names[full:full] = refs
     found = {name: refs[name] if name in refs else oneshot_spec.within(base, "build", f"r{n}", name)
@@ -101,14 +102,72 @@ def critique_of(value, spec: dict) -> list[dict]:
     return out
 
 
-def critique_text(spec: dict, look: dict, shown: list[Path]) -> str:
+def post_adoption_guidance(spec: dict, tree: Path | None = None) -> list[str]:
+    """Rulings that supersede the captured design, in the order the spec author issued them."""
+
+    entries = spec.get("escalations") or []
+    if not entries:
+        return []
+    o = spec.get("oneshot") or {}
+    adopted_at = ((o.get("front") or {}).get("ui_improve") or {}).get("adopted_at")
+    cutoff: float | None = None
+    if isinstance(adopted_at, (int, float)) and not isinstance(adopted_at, bool):
+        cutoff = float(adopted_at)
+    elif (head := o.get("front_head")) and tree is not None and tree.exists():
+        try:
+            done = oneshot_spec.specs.sh(["git", "show", "-s", "--format=%ct", str(head)], tree, 15)
+            if done.returncode == 0:
+                cutoff = float(done.stdout.strip())
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass  # Without a reliable timestamp, require an explicit frontend design reference.
+
+    texts = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        answer = entry.get("answer")
+        if not isinstance(answer, dict) or answer.get("kind") != "guidance":
+            continue
+        value = answer.get("value")
+        text = value.get("text") if isinstance(value, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            continue
+        if cutoff is not None:
+            ts = entry.get("ts")
+            if not (isinstance(ts, (int, float)) and not isinstance(ts, bool) and float(ts) >= cutoff):
+                continue
+        else:
+            issue = entry.get("escalation")
+            if not isinstance(issue, dict):
+                issue = entry
+            context = f"{issue.get('where')} {issue.get('conflict')} {issue.get('text')} {text}"
+            if not any(path in context for path in ("docs/design/mock/", "docs/design/screens.md",
+                                                    "docs/design/frontend.md", "docs/design/design-system.json")):
+                continue
+        texts.append(text.strip())
+    return list(dict.fromkeys(texts))
+
+
+def _guidance_section(guidance: tuple[str, ...] | list[str]) -> str:
+    rulings = "\n\n".join(f"- {g.strip()}" for g in guidance if g and g.strip())
+    if not rulings:
+        return ""
+    return ("Governing spec-author rulings issued after the reference screenshots were captured "
+            "(these supersede any conflicting control, label, provider, or capability shown in the "
+            "reference PNGs; NEVER flag compliance with these rulings as a defect):\n\n"
+            + rulings + "\n\n")
+
+
+def critique_text(spec: dict, look: dict, shown: list[Path], *, guidance: tuple[str, ...] | list[str] = ()) -> str:
     o = spec["oneshot"]
     scope = SCREEN_SCOPE
     if o["front"].get("ui_improve"):
         scope += MOCK_SCOPE + (
-            "Images named N-1920.png or N-375.png are the approved desktop or phone references for screen SN. "
-            "Compare each full state to its reference. Report missing approved controls as high severity.\n")
-    return (scope + "Judge the built frontend from its screenshots, attached in this order:\n\n"
+            "For screen SN, N-1920.png is the approved desktop/window reference and N-375.png the phone reference. "
+            "Compare each full state with its reference. Report missing approved controls, stripped SVG or visual "
+            "craft, and regressions to bare developer-tool styling as high severity.\n")
+    return (oneshot_spec.exclusions.prompt(o) + scope + _guidance_section(guidance)
+            + "Judge the built frontend from its screenshots, attached in this order:\n\n"
             + "\n".join(f"{i}. `{p.name}`" for i, p in enumerate(shown, 1))
             + f"\n\nThe approved R2 sheet:\n\n{screens.sheet(spec, lambda sid, v: f'{sid}-{v}-full.png')}\n\n"
             f"The owner's frequency map: {json.dumps(o['frequency'], ensure_ascii=False)}\n\nThe chosen palette: "
@@ -141,8 +200,9 @@ def critique(repo: str) -> None:
             review.rebuild(repo, store, "화면 사진을 찍은 뒤 서버가 다시 켜져, 사진에 든 비밀을 가릴 값이 없다 — 다시 찍는다",
                            front_build.STAGE)
             return None
-        found = oneshot.turned(store, "critic", CRITIC_PROMPT, critique_text(one, seen, shown), "oneshot-critique",
-                               lambda value: critique_of(value, one), tree, tuple(shown), hide)
+        guidance = post_adoption_guidance(one, tree)
+        found = oneshot.turned(store, "critic", CRITIC_PROMPT, critique_text(one, seen, shown, guidance=guidance),
+                               "oneshot-critique", lambda value: critique_of(value, one), tree, tuple(shown), hide)
         if found is None:   # a refused or failed image turn is never a critique that saw nothing wrong
             stopped = store.get().get("stopped") or {}
             if stopped.get("reason") == "block":
@@ -174,12 +234,12 @@ def stale(o: dict) -> str:
 
 
 def passed(rounds: list[dict], head: str | None = None, freeze: str | None = None) -> bool:
-    """Two clean critiques in a row, the last two of these; with `head`, of those on the HEAD the look passed
-    (several kinds: a kind that passed before a fix is judged again on the fix). Only rounds of the look's
-    `freeze` of the PC app count: any freeze, even of the same files under the same HEAD and whichever kind's
-    round came between, clears every kind's clean rounds, and a build seen before never brings them back."""
+    """A clean read with at most low findings passes immediately. Confirm remaining medium findings
+    with a second clean read on the same HEAD and PC freeze."""
 
     on = [r for r in rounds if (head is None or r["head"] == head) and r.get("freeze") == freeze]
+    if on and on[-1]["clean"] and not any(f.get("severity") in ("high", "medium") for f in on[-1].get("findings") or []):
+        return True
     return len(on) >= 2 and on[-1]["clean"] and on[-2]["clean"]
 
 
@@ -191,12 +251,48 @@ def counted(o: dict, rounds: list[dict], kind: str | None = None) -> list[dict]:
     return [r for r in rounds[base:] if r.get("kind") == kind] if kind else rounds[base:]
 
 
-def critic_kind(o: dict) -> str | None:
-    """Several kinds: the first kind, in the owner's order, without two clean critiques on the HEAD the last look
-    passed. A new HEAD has none, so every kind that passed before is judged again."""
+def needs_fix(found: list[dict], look_findings: list[dict], prior_kind_rounds: list[dict], at_cap: bool) -> bool:
+    if any(f["severity"] == "high" for f in found + look_findings):
+        return True
+    return (not at_cap and any(f["severity"] == "medium" for f in found)
+            and not any(r.get("clean") and r.get("polished") for r in prior_kind_rounds))
 
-    rounds, look = o.get("critiques") or [], o["looks"][-1]
-    return next((k for k in kinds_of(o) if not passed(counted(o, rounds, k), look["head"], look.get("freeze"))), None)
+
+def same_look(r: dict, look: dict) -> bool:
+    return r.get("look") == look["round"] and r["head"] == look["head"] and r.get("freeze") == look.get("freeze")
+
+
+def batch(o: dict, rounds: list[dict]):
+    """See each outstanding kind once on these shots before a shared rebuild or any confirmations."""
+
+    look = o["looks"][-1]
+    first, confirm, todo = [], [], []
+    for kind in kinds_of(o) if shape(o) == "kinds" else [None]:
+        mine = counted(o, rounds, kind)
+        here = [r for r in mine if same_look(r, look)]
+        head = look.get("desktop_critique_head", look["head"]) if kind == "desktop" and not here else look["head"]
+        if not passed(mine, head, look.get("freeze")):
+            (confirm if here else first).append(kind)
+        todo.extend(f for r in here if r.get("wants_fix") for f in r["findings"])
+    todo.extend(f for f in look["findings"] if f["severity"] == "high")
+    return first, confirm, todo
+
+
+def critic_kind(o: dict) -> str | None:
+    first, confirm, _ = batch(o, o.get("critiques") or [])
+    return next(iter(first or confirm), None)
+
+
+def verdict(look: dict, found: list[dict], kind: str | None, prior: list[dict]) -> dict:
+    clean = not any(f["severity"] == "high" for f in found + look["findings"])
+    fix = needs_fix(found, look["findings"], prior, len(prior) + 1 >= MAX_ROUNDS)
+    # A confirming read does not erase lesser findings left on these same shots.
+    if not fix and prior and same_look(prior[-1], look) and prior[-1]["clean"]:
+        found = [*found, *(f for f in prior[-1]["findings"] if f not in found)]
+    return {"look": look["round"], "head": look["head"], "findings": found,
+            "clean": clean, "wants_fix": fix, **({"polished": True} if clean and fix else {}),
+            "ts": time.time(), **({"kind": kind} if kind else {}),
+            **{k: look[k] for k in ("build", "freeze") if look.get(k)}}
 
 
 def judged(repo: str, store, spec: dict, look: dict, found: list[dict], kind: str | None = None):
@@ -204,21 +300,13 @@ def judged(repo: str, store, spec: dict, look: dict, found: list[dict], kind: st
     fixes' build turn."""
 
     o = spec["oneshot"]
-    rounds = [*(o.get("critiques") or []), {"look": look["round"], "head": look["head"], "findings": found,
-                                            "clean": not any(f["severity"] == "high" for f in found + look["findings"]),
-                                            "ts": time.time(), **({"kind": kind} if kind else {}),
-                                            **({k: look[k] for k in ("build", "freeze") if look.get(k)})}]
-    mine = counted(o, rounds, kind)   # the cap counts each kind's own
-    done = passed(mine, look["head"] if kind else None, look.get("freeze"))
-    if done and kind and critic_kind({**o, "critiques": rounds}):   # the next kind's turn, on the same shots
-        oneshot_spec.saved(repo, oneshot={"critiques": rounds})
-        return lambda: oneshot_spec.handoff(repo, "critique") or True
-    if done:   # no critique reads these shots again: their secrets leave memory (a later critique shoots anew)
-        front_build.MASKS.pop(repo, None)
-        from . import oneshot_pc   # it imports this module
-        return oneshot_pc.onward(repo, {"critiques": rounds})   # the device rounds come before R3
+    rounds = list(o.get("critiques") or [])
+    prior = counted(o, rounds, kind)
+    rounds.append(verdict(look, found, kind, prior))
+    first, confirm, todo = batch(o, rounds)
+    count = len(prior) + 1
     # A clean round at the cap earns the one confirming it (a new freeze may have cleared the earlier ones).
-    if len(mine) >= MAX_ROUNDS and not (rounds[-1]["clean"] and len(mine) == MAX_ROUNDS):
+    if kind in confirm and (count > MAX_ROUNDS or (count == MAX_ROUNDS and not rounds[-1]["clean"])):
         high = [f"{f['route']} {f['viewport']} {f['state']}: {f['what']}" for f in found if f["severity"] == "high"]
         detail = f"{KIND_NAMES[kind] + ' ' if kind else ''}{MAX_ROUNDS}회차에도 " + (
             "높은 발견이 남았다 — " + " / ".join(high) if high else "깨끗한 회차가 두 번 이어지지 않았다")
@@ -227,14 +315,15 @@ def judged(repo: str, store, spec: dict, look: dict, found: list[dict], kind: st
             restart = {"critique_bases": {**(o.get("critique_bases") or {}), kind: len(rounds)}} if kind \
                 else {"critique_base": len(rounds)}
             store.put(critiques=rounds, **restart, working=None, stopped={
-                "reason": "critique", "detail": detail, "state": store.get()[store.state], "counted": len(mine)})
+                "reason": "critique", "detail": detail, "state": store.get()[store.state], "counted": count})
         return None
-    # Nothing to fix, or a clean round at the cap, whose lesser findings a rebuild would only trade for a new freeze
-    # with no room left to pass: a second look at the same shots, `working` still set.
-    if rounds[-1]["clean"] and (not found or len(mine) == MAX_ROUNDS):
+    if first or (not todo and confirm):
         oneshot_spec.saved(repo, oneshot={"critiques": rounds})
         return lambda: oneshot_spec.handoff(repo, "critique") or True   # the next look holds the tree itself
-    todo = found + [f for f in look["findings"] if f["severity"] == "high"]   # a mechanical high outranks a clean critique
+    if not todo:   # no critique reads these shots again: their secrets leave memory
+        front_build.MASKS.pop(repo, None)
+        from . import oneshot_pc   # it imports this module
+        return oneshot_pc.onward(repo, {"critiques": rounds})
     # `working` names the build and `fix` keeps its findings before the turn is sent: a server that dies in
     # between, or a session that cannot open, leaves a `[재개]` that sends the same fixes.
     spec = oneshot_spec.saved(repo, oneshot={"critiques": rounds, "stage": front_build.STAGE, "attempts": 0,
@@ -270,9 +359,15 @@ def front_turn(spec: dict) -> str:
 
 def fixing(spec: dict, found: list[dict], who: str) -> str:
     ordered = sorted(found, key=lambda f: SEVERITIES.index(f.get("severity", "low")))
+    tree = oneshot_spec.own_tree(spec) if spec.get("worktree") else None
+    reminder = ""
+    if guidance := post_adoption_guidance(spec, tree):
+        reminder = ("Post-adoption spec-author rulings remain binding in resumed and fresh sessions. "
+                    "They supersede any conflicting critic request or stale reference PNG.\n\n"
+                    + "\n\n".join(f"- {text}" for text in guidance) + "\n\n")
     return (f"{who}. Fix every finding below, high first, within the approved design, and finish the turn "
             f"again with its `done-report`.\n\n```json\n{json.dumps(ordered, ensure_ascii=False, indent=2)}\n```\n\n"
-            + front_build.build_front_text(spec))
+            + reminder + front_build.build_front_text(spec))
 
 
 oneshot_spec.WORKERS["critique"] = critique

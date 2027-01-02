@@ -9,12 +9,14 @@ from contextlib import contextmanager
 import json
 import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from fastapi import HTTPException
 
+import oneshot_guard_hook as guard
 from main import oneshot, oneshot_build, oneshot_logs, oneshot_review, oneshot_sheet as sheet, oneshot_spec, \
     runtime as runtime_mod, specs, work
 from oneshot_fixtures import git, o, spec, write
@@ -182,7 +184,10 @@ def test_preflight_runs_the_pinned_suite_before_contacting_the_author(built_worl
             patch.object(handoff, "applied", return_value="redirect") as applied:
         assert handoff.escalated(tree, tree, Turn(), current, raw) == "redirect"
     evidence = applied.call_args.args[-2]["preflight"]
-    assert evidence["cases"] == 2 and evidence["failed"] == [] and evidence["measurement_ready"] and evidence["dirty"]
+    assert evidence["cases"] == 2 and evidence["failed"] == [] and evidence["plan_valid"] and evidence["dirty"]
+    assert tid in evidence["passed"] and evidence["serve_check"] == "not_run"
+    assert "route" in evidence["dev_ui_modes"]["app"]
+    assert json.loads(json.dumps(evidence)) == evidence
     write(tree, "app.py", APP.replace("return amount", "return 0"))
     failed = oneshot_build.probe(tree, Turn(), current)
     assert len(failed["failed"]) == 1
@@ -517,6 +522,55 @@ def test_each_case_is_pinned_by_its_class_through_inheritance_and_any_parameter_
     assert check(tree, "만들었다.\n" + report()) is not None and o()["stage"] == "measure"
 
 
+def test_existing_local_plan_gets_schema_on_demand_but_keeps_the_measurement_rules(tmp_path):
+    spec = {"worktree": str(tmp_path), "oneshot": {}}
+    chat = SimpleNamespace(is_codex=True, bypass=True)
+    def prompt():
+        return oneshot_build.scoped_turn("build", {}, oneshot_build.MEASURE_CONTRACT, spec, chat=chat)
+    original = prompt()
+    plan = tmp_path / ".wiki/measure.json"
+    plan.parent.mkdir()
+    plan.write_text("{}", encoding="utf-8")
+    compact = prompt()
+    assert len(compact) < len(original) / 2 and str(oneshot_build.MEASURE_GUIDE) in compact
+    assert all(x in compact for x in ("Never run pre_measure", "ONESHOT_MEASURE", "smoke", "oneshot-answers"))
+    chat.bypass = False
+    assert prompt() == original
+
+
+def test_automatic_restart_only_resumes_an_unchanged_interrupted_trial_once(built_world):
+    tree, sent = built_world
+    run = SimpleNamespace(stage="tests", experiment=oneshot_build.rrsi.plan(o(), "tests", "base", 3),
+                          verify_head="", chat=SimpleNamespace(repo=tree))
+    stop = {"stopped": {"state": "tests", "reason": "restart", "detail": "restart"}}
+    assert not oneshot_build.restart_point(o(), {"stopped": {"reason": "block"}}, run)
+    assert not oneshot_build.restart_point({**o(), "owner_watch": {"turn": "x"}}, stop, run)
+    assert not oneshot_build.restart_point({**o(), "rrsi": {"history": [{"verdict": "interrupted"}]}}, stop, run)
+    write(tree, "app.py", APP)
+    checkpoint = oneshot_build.restart_point(o(), stop, run)
+    oneshot_spec.saved("budget", oneshot={"working": None, "stopped": checkpoint, "attempts": 2})
+    assert ("budget", "") in oneshot_spec.recover()
+    write(tree, "app.py", APP + "# changed")
+    oneshot_spec.continue_interrupted("budget", "")
+    assert not sent and o()["stopped"] == checkpoint
+    write(tree, "app.py", APP)
+    oneshot_spec.continue_interrupted("budget", "")
+    oneshot_spec.continue_interrupted("budget", "")
+    assert len(sent) == 1 and "server restarted" in sent[0][2] and o()["attempts"] == 2
+
+
+def test_restart_after_test_contract_before_dispatch_can_resume_build(built_world):
+    tree, sent = built_world
+    write(tree, "test_budget.py", TESTS)
+    assert check(tree) is not None and not sent   # dispatch was lost after the contract was saved
+    assert o()["stage"] == "build" and not o().get("working")
+    pinned = o()["tests_head"]
+    oneshot_spec.recover()
+    assert o()["stopped"]["reason"] == "restart" and o()["tests_head"] == pinned
+    oneshot_spec.resume("budget")
+    assert [item[:2] for item in sent] == [("budget", "build")]
+
+
 def test_a_restart_between_a_refusal_and_its_resend_leaves_the_stage_resumable(built_world):
     tree, sent = built_world
     oneshot_spec.saved("budget", oneshot={"working": "tests"})
@@ -665,6 +719,214 @@ def test_a_build_with_a_full_report_a_green_gate_and_every_planned_test_passing_
     assert begun == ["budget"]   # the real measurement follows, then the review
 
 
+@pytest.mark.parametrize("fix", ["measure", "review"])
+def test_repair_scope_freezes_live_checks_until_an_active_gap_or_targeted_finding(built_world, fix):
+    tree, _ = built_world
+    script = "tools/live check.ps1"
+    plan = measure_plan(8000)
+    plan["measure"]["command"] = r'pwsh -File ".\tools\live check.ps1" {out}'
+    write(tree, script, "original")
+    write(tree, ".wiki/measure.json", json.dumps(plan))
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "baseline")
+    base = git(tree, "rev-parse", "HEAD")
+    s = spec()
+    state = s["oneshot"]
+    state.update(fix=fix, tests_head=base, built_head=base, gate="pytest", contract=[],
+                 measures=[{"head": base, "status": "failed", "ts": 20}])
+    def prompt():
+        return oneshot_build.build_text(s)
+
+    text = prompt()
+    assert all(item in text for item in ("minimal diff", "Preserve working architecture", "external timeout",
+                                         "fast offline test suite", "Do not edit or expand", "Do not add live"))
+    brief = {"measure_gap": {"missed_scenario": "uncovered step"}}
+    state["last_defect_brief"] = {"brief": brief, "raw": ["missed"], "ts": 12}
+    assert "Do not edit or expand" in prompt()  # An audit record by itself no longer grants permission.
+    state["told"] = [{"text": "missed", "defect": True, "ts": 10, "brief": brief}]
+    assert "active `measure_gap`" in prompt() and "Do not edit or expand" not in prompt()
+    state["measures"].append({"head": base, "status": "passed", "ts": 30})
+    text = prompt()
+    assert "Do not edit or expand" in text and "uncovered step" not in text and f"last passing build `{base}`" in text
+    if fix == "review":
+        state["reviews"] = [{"head": base, "verdict": "refuse", "findings": [
+            {"severity": "P1", "location": script + ":42"}, {"severity": "P2", "location": ".wiki/measure.json"}]}]
+    else:
+        issue = {"kind": "contract", "scenario": "query", "detail": f"broken `{script}`"}
+        state["measures"].append({"head": base, "status": "failed", "ts": 40, "violations": [issue]})
+    assert "explicit measurement finding" in prompt()
+    assert oneshot_build._repair_scope(s) == (base, {Path(".wiki/measure.json")}, {Path(script)})
+    state["fix"] = "plan"
+    assert "Do not edit or expand" not in prompt()
+
+
+def test_repair_scope_rejects_committed_measurement_edits_before_running_the_gate(built_world):
+    tree, sent = built_world
+    to_build(tree, sent)
+    write(tree, "measure.py", "original")
+    git(tree, "add", "measure.py")
+    git(tree, "commit", "-m", "measured")
+    base = git(tree, "rev-parse", "HEAD")
+    oneshot_spec.saved("budget", oneshot={"stage": "measure", "fix": "measure", "built_head": base})
+    write(tree, "measure.py", "more live calls")
+    write(tree, ".wiki/measure.json", "{}")
+    git(tree, "commit", "-am", "unsolicited")
+    check(tree, report())()
+    assert all(p in sent[-1][2] for p in ("실측 범위", "measure.py", "measure.json", base))
+    assert "Do not edit or expand" in sent[-1][2]
+    assert o()["built_head"] == base
+
+
+@pytest.mark.parametrize("mode", ["boot", "app", "empty", "display", "missing_input"])
+def test_review_fast_path_retains_standalone_health_when_measure_cannot_boot(built_world, mode):
+    from main import oneshot_measure
+    tree, sent = built_world
+    to_build(tree, sent)
+    write(tree, "app.py", APP)
+    git(tree, "add", "app.py")
+    git(tree, "commit", "-m", "app")
+    plan = measure_plan(8000)
+    if mode != "missing_input":
+        plan["inputs"] = []
+    if mode == "empty":
+        plan["episodes"] = []
+    if mode == "display":
+        plan["display_only"] = True
+    if mode == "app":
+        plan["app"] = {"run": {"folder": "dist", "program": "check.exe"}, "health": plan.pop("serve")["health"]}
+    with patch.object(oneshot_measure, "planned", return_value=plan), \
+            patch.object(oneshot_measure.product, "desktop_build") as freeze, \
+            patch.object(oneshot_measure.product, "started", side_effect=AssertionError("duplicate boot")), \
+            patch.object(oneshot_measure, "serve_check", return_value="") as health:
+        check(tree, report())
+    assert o()["stage"] == "measure"
+    assert health.call_count == (mode not in ("boot", "app"))
+    assert freeze.call_count == (mode == "app")
+    assert list((oneshot_spec.store("budget").folder / "smoke/total").glob("*/made"))
+
+
+@pytest.mark.parametrize("reason", ["disabled", "empty", "display", "missing_input", "unassigned"])
+def test_desktop_keeps_the_full_startup_check_without_immediate_measurement(tmp_path, reason):
+    from main import oneshot_measure
+    plan = measure_plan(8000)
+    plan["app"] = plan.pop("serve")
+    active = {"id": "S2", "verify": {"measure": [] if reason == "unassigned" else ["R1"]}}
+    current = {"oneshot": {"active_slice": "S2", "slices": [active]}}
+    if reason != "missing_input":
+        plan["inputs"] = []
+    if reason == "display":
+        plan["display_only"] = True
+    if reason == "empty":
+        plan["episodes"] = []
+    with patch.object(oneshot_measure, "serve_check", return_value="checked") as check:
+        assert oneshot_measure.check_startup(tmp_path, None, current, plan, reason != "disabled") == "checked"
+        check.assert_called_once_with(tmp_path, None, current)
+
+
+def test_review_fast_path_locks_unrelated_source_before_gate(built_world):
+    tree, sent = built_world
+    to_build(tree, sent)
+    base = git(tree, "rev-parse", "HEAD")
+    findings = [{"severity": "P1", "location": p} for p in ("service/price.py:1", "client/start.py:3")]
+    oneshot_spec.saved("budget", oneshot={"fix": "review", "built_head": base,
+        "reviews": [{"head": base, "verdict": "refuse", "findings": findings}]})
+    for p in ("service/price.py", "client/start.py", "tests/test_price.py", "unrelated/store.py"):
+        write(tree, p, "value = 1")
+    write(tree, "views/ui.py", "from service.price import value")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-m", "wide edit")
+    with patch.object(oneshot_build, "_run_build_gate") as gate:
+        check(tree, report())()
+        gate.assert_not_called()
+    assert "리뷰 지적" in sent[-1][2] and "store.py" in sent[-1][2] and "views/ui.py" not in sent[-1][2]
+
+
+@pytest.mark.parametrize("revision", [False, True])
+def test_review_fast_path_reuses_ancestor_only_for_covered_automated_repairs(built_world, revision):
+    from main import oneshot_measure_scope as scope
+    tree, _ = built_world
+    base = git(tree, "rev-parse", "HEAD")
+    write(tree, "core/api.py", "x = 2")
+    git(tree, "add", "core/api.py")
+    git(tree, "commit", "-m", "localized")
+    head = git(tree, "rev-parse", "HEAD")
+    ids = ["seed", "parse", "lookup", "shared"]
+    plan = {"episodes": [{"id": i, "metrics": [i]} for i in ids], "metrics": [{"id": i} for i in ids],
+            "chapters": [{"id": "api", "owns": ["core/**"], "episode": "lookup", "depends_on": ["parse"]},
+                         {"id": "parse", "episode": "parse"}]}
+    plan["episodes"][1]["evaluation"] = {"retry": ["seed"]}
+    def passed(names):
+        return {"status": "passed", "head": head, "mode": "auto", "episodes": [{"id": i, "ok": True} for i in names],
+                "metrics": [{"id": i, "ok": True} for i in names]}
+    approval = {**passed(ids), "head": base, "n": 3, "owner": {"approve": True, "ts": 10}}
+    state = {"fix": "review", "built_head": head, "active_slice": "S1", "measures": [approval],
+             "slices": [{"id": "S1", "revision": revision, "verify": {}}]}
+    spec = {"oneshot": state}
+    repair = state["build_repair"] = oneshot_build._build_repair(tree, state, head)
+    assert [e["id"] for e in scope.slice_episodes(spec, plan)] == ids[:3]
+    assert scope.inherited_fix_approval(spec, plan, passed(ids[:3]))["reused_from"] == {
+        "head": base, "n": 3, "reason": "review_fix_pass"}
+    assert not scope.inherited_fix_approval(spec, plan, passed(["lookup"]))
+    for shared in ("common.py", ".wiki/measure.json", "pic.png"):
+        repair["files"] = [shared]
+        assert scope.slice_episodes(spec, plan) == plan["episodes"]
+    assert not scope.inherited_fix_approval(spec, plan, passed(ids))
+    repair["files"] = ["common.py"]
+    plan["metrics"][0]["person"] = True
+    assert not scope.inherited_fix_approval(spec, plan, passed(ids))
+    plan["metrics"][0]["person"] = False
+    state["told"] = [{"defect": True, "ts": 11}]
+    assert not scope.inherited_fix_approval(spec, plan, passed(ids))
+    state["told"] = []
+    approval["owner"]["approve"] = False
+    assert not scope.inherited_fix_approval(spec, plan, passed(ids))
+
+
+@pytest.mark.parametrize("regression", ["lost", "improved", "faster", "dirty", "unobserved"])
+def test_measurement_ratchet_restores_only_verified_regressions(built_world, regression):
+    from main import oneshot_measure as measure
+    tree, _ = built_world
+    first = git(tree, "rev-parse", "HEAD")
+    write(tree, "api.py", "price = 4")
+    git(tree, "add", "api.py")
+    git(tree, "commit", "-m", "repair")
+    head = git(tree, "rev-parse", "HEAD")
+    if regression == "dirty":
+        write(tree, "api.py", "owner")
+    def run(n, commit, ok, seconds):
+        threshold = {"op": "==", "value": True}
+        return {"n": n, "head": commit, "mode": "auto", "status": "failed", "timings": {"a": seconds},
+                "metrics": [{"id": "a", "ok": ok, "value": ok, "pass": threshold},
+                            {"id": "b", "ok": False, "value": False, "pass": threshold},
+                            {"id": "c", "ok": False, "value": False, "pass": threshold}]}
+    prior = run(1, first, True, 5)
+    current = run(2, head, regression in ("improved", "faster"), 4)
+    if regression == "improved":
+        current["metrics"][1].update(ok=True, value=True)
+    if regression == "unobserved":
+        current["metrics"][0]["value"] = None
+    oneshot_spec.saved("budget", oneshot={"stage": "measure", "built_head": head, "measures": [prior],
+                                          "build_repair": {"kind": "measure", "head": head}})
+    store = oneshot_spec.store("budget")
+    with patch.object(measure, "repair", return_value="sent") as repair:
+        then = measure.result("budget", store, current)
+    state = store.get()
+    assert state["best_measured"]["head"] == (head if regression == "improved" else first)
+    if regression in ("improved", "faster"):
+        assert state["stalled_cycles"] == (1 if regression == "faster" else 0)
+    if regression == "dirty":
+        assert then is None and state["stopped"] and (tree / "api.py").read_text(encoding="utf-8") == "owner"
+        repair.assert_not_called()
+        return
+    assert then == "sent"
+    assert git(tree, "rev-parse", "HEAD") == state["built_head"] == (first if regression == "lost" else head)
+    if regression == "lost":
+        assert git(tree, "rev-parse", f"refs/oneshot/rejected/{head}") == head
+        assert state["rrsi"]["rollbacks"][-1]["files"] == ["api.py"]
+        assert "MUST NOT regress a" in state["rrsi"]["forbidden_paths"][-1]["rule"]
+        assert "MUST NOT regress a" in oneshot_build._repair_prompt({"oneshot": {**state, "fix": "measure"}})
+
+
 def test_a_server_that_dies_before_pull_request_1_waits_at_the_measurement(built_world):
     tree, sent = built_world
     to_build(tree, sent)
@@ -694,10 +956,13 @@ def test_a_build_sent_back_by_the_review_commits_and_answers_with_a_test_it_comm
     answer ={"area": "Amount validation", "location": "app.py:2", "evidence": "음수는 환불이다", "breaks": ["R1"],
               "test": "test_refund.py::test_a_refund_is_negative"}
     said = "답했다.\n" + report() + fenced("oneshot-answers", [answer])
-    for _ in range(oneshot_build.MAX_ATTEMPTS + 1):   # no-commit turns go back uncounted, never to a stop
+    for _ in range(2):   # no-commit turns do not spend attempts, but still count as stalled repairs
         check(tree, said)()
         assert "커밋이 하나도 늘지 않았다" in sent[-1][2] and "attempt" not in sent[-1][2]   # the refused HEAD itself
     assert not o().get("attempts") and o()["stage"] == "build" and not o().get("stopped")
+    assert check(tree, said) is None
+    assert not o().get("attempts") and o()["stopped"]["reason"] == "convergence"
+    oneshot_spec.resume("budget")
     write(tree, "test_refund.py", "def test_a_refund_is_negative():\n    from app import add\n    assert add(-1) == -1\n")
     git(tree, "add", "test_refund.py")
     git(tree, "commit", "-m", "pin the refund")
@@ -711,7 +976,7 @@ def test_a_build_sent_back_by_the_review_commits_and_answers_with_a_test_it_comm
         assert check(tree, said.replace("test_a_refund_is_negative", "test_missing")) is None
         assert research.call_args.args[3] == "build" and "test_missing" in research.call_args.args[4]
     assert o()["attempts"] == 1   # identical missing evidence is investigated without charging a commit
-    oneshot_spec.saved("budget", oneshot={"attempts": 0})   # under the attempt cap for the cases below
+    oneshot_spec.saved("budget", oneshot={"attempts": 0, "stalled_cycles": 0})   # fresh budget for the evidence cases below
     write(tree, "ghost.py", "def test_ghost():\n    pass\n")   # a definition the test command never collects
     check(tree, said.replace("test_refund.py::test_a_refund_is_negative", "ghost.py::test_ghost"))()
     assert "새로 더한 테스트" in sent[-1][2]   # an uncommitted file never counts
@@ -950,11 +1215,15 @@ def test_a_turn_that_ends_without_its_check_stops_the_stage_and_is_charged(built
     with patch.object(work, "notice", lambda *a: None):
         turn = oneshot_build.Turn(chat, "budget", "tests", False)
         oneshot_spec.saved("budget", oneshot={"inflight": {"role": "tests", "turn": turn.token}})   # as `send` writes it
-        turn.put({"kind": kind, "text": said, "meta": {"error": True} if kind == "done" else {}})
+        turn.put({"kind": kind, "text": said, "meta": {"error": True} if kind == "done" else
+                  {"tokens": {"in": 20, "out": 4, "cache_read": 12}}})
         real, saves = oneshot_spec.saved, []
         with patch.object(oneshot_spec, "saved", lambda repo, **f: saves.append(f) or real(repo, **f)):
             elsewhere(turn.finish)
     assert o()["stopped"] == {**o()["stopped"], **reason} and said in o()["stopped"]["detail"]
+    if kind == "error":
+        row = o()["spend"]["usage"]["tests"]
+        assert (row["input"], row["output"], row["cached"], row["partial"]) == (20, 4, 12, 1)
     assert o()["spend"]["calls"] == 1 and o()["spend"]["unknown"] == 1
     # its charge, its cleared mark and its stop in one save: a failure leaves all three or none
     assert [set(s["oneshot"]) >= {"spend", "inflight", "stopped", "working"} for s in saves if "spend" in s.get("oneshot", {})] == [True]
@@ -1009,6 +1278,40 @@ def test_a_late_end_of_an_earlier_turn_leaves_the_resumed_turn_alone(built_world
         new.ended.set()
 
 
+@pytest.mark.parametrize("stage, failure", [("build", ""), ("tests", "launch"), ("tests", "policy")])
+def test_guard_is_present_only_while_the_tree_is_held(built_world, monkeypatch, stage, failure):
+    tree, _ = built_world
+    store = oneshot_spec.store("budget")
+    store.put(stage=stage, contract=["test_budget.py", "unit_test.py"], tests_head=git(tree, "rev-parse", "HEAD"))
+    monkeypatch.setattr(guard, "INDEX", tree.parent / "index")
+    if failure == "policy":
+        monkeypatch.setattr(guard, "write_record", lambda *a: (_ for _ in ()).throw(OSError()))
+    observed = []
+
+    def begin(path, chat, text, release, turn):
+        observed.append(guard._active({"cwd": str(path)}))
+        if failure == "launch":
+            raise RuntimeError("launch")
+        release()
+        turn.ended.set()
+
+    chat = SimpleNamespace(id="c", parent_id=None, repo=str(tree), is_codex=False)
+    with patch.object(work, "begin", begin), patch.object(work, "session", return_value=chat), \
+         patch.object(oneshot, "role_config", return_value={"model": "m", "effort": "e"}), \
+         patch.object(oneshot_build.oneshot_pins, "review_cited_unit_tests", return_value={"unit_test.py"}):
+        SEND("budget", stage, "x")
+    if failure == "policy":
+        assert observed == [None]
+    else:
+        (file, policy), = observed
+        assert file == store.folder / "guard-policy.json" and not file.is_relative_to(tree)
+        assert policy["worktree"] == str(tree.resolve()) and policy["turn_head"] == o()["turn_head"]
+        assert policy["stage"] == stage and policy["stop_block_count"] == 0 and policy["max_stop_blocks"] == 2
+        assert policy["pinned_contracts"] == (["test_budget.py"] if stage == "build" else [])
+    assert not (store.folder / "guard-policy.json").exists() and not list(guard.INDEX.glob("*.json"))
+    assert str(tree) not in work._busy
+
+
 @pytest.mark.parametrize("where", ["before", "inside"])
 def test_a_turn_that_cannot_be_begun_leaves_nothing_in_flight_and_charges_nothing(built_world, where):
     tree, _ = built_world
@@ -1023,11 +1326,12 @@ def test_a_turn_that_cannot_be_begun_leaves_nothing_in_flight_and_charges_nothin
 
     with patch.object(work, "notice", lambda *a: None), patch.object(work, "begin", refuse), \
          patch.object(work, "remember", lambda *a, **k: None), \
-         patch.object(work, "session", lambda *a: SimpleNamespace(id="c", parent_id=None, repo=str(tree))), \
+         patch.object(work, "session", lambda *a: SimpleNamespace(id="c", parent_id=None, repo=str(tree), is_codex=False)), \
          patch.object(oneshot, "role_config", lambda *a: {"model": "m", "effort": "e"}), \
          patch.object(oneshot, "codex_role", lambda *a: False):
         SEND("budget", "tests", "x")
     assert o()["inflight"] is None and "보내지 못했다" in o()["stopped"]["detail"]
+    assert bool(o()["stopped"].get("continue_stamp")) == (where == "inside")
     assert not (o().get("spend") or {}).get("calls")   # no model ran
     assert str(tree) not in work._busy   # the worktree is free for the resumed turn
 
@@ -1114,6 +1418,17 @@ def test_resuming_a_stopped_build_sends_its_turn_again_with_fresh_attempts(built
     assert sent[-1][:2] == ("budget", "build") and o()["attempts"] == 0 and o()["working"] == "build"
 
 
+def test_owner_resume_of_convergence_stop_opens_a_fresh_active_budget(built_world):
+    tree, sent = built_world
+    to_build(tree, sent)
+    store = oneshot_spec.store("budget")
+    store.put(slice_started_at=1, stalled_cycles=3)
+    store.stop("convergence", "한도 도달")
+    oneshot_spec.resume("budget")
+    assert o()["working"] == "build" and o()["slice_started_at"] > 1
+    assert o()["stalled_cycles"] == 0 and not o().get("slice_paused_at")
+
+
 def test_the_prompts_name_the_planned_tests_and_the_pins():
     s = {"oneshot": {"design": sheet.parsed(DESIGN), "profile": {"auth": "none"}, "tests_head": "abc",
                      "stack": [{"part": "tests", "choice": "pytest", "why": "-", "status": "confirmed"}],
@@ -1192,6 +1507,23 @@ def test_the_tree_goes_back_with_the_ordinary_closings_before_the_turn_ends(buil
          patch.object(oneshot, "codex_role", lambda *a: False):
         SEND("budget", "tests", "x")
     assert seen == [True, (False, False)]
+
+
+def test_build_retry_keeps_required_defect_diagnosis_without_replaying_snapshot(built_world):
+    from main import oneshot_answers
+
+    tree, sent = built_world
+    current = oneshot_spec.saved("budget", oneshot={
+        "stage": "build", "working": "build", "built_head": git(tree, "rev-parse", "HEAD"),
+        "told": [{"defect": True, "text": "결과가 누락됨"}], "models": {},
+    })
+    follow = oneshot_build._refuse_and_retry("budget", Turn(), current, "build",
+                                             oneshot_build.ProtocolWhy("missing report"), "gate", "", {}, oneshot_answers)
+    follow()
+    text = sent[-1][2]
+    assert "missing report" in text and "oneshot-diagnosis" in text and "done-report" in text
+    assert "relative path" in text and "two different causal nodes" in text and "within one node" in text
+    assert "bindings.json" not in text and o()["attempts"] == 1
 
 
 def test_protocol_refusals_count_cleanly_and_stop_without_deep_search(built_world):

@@ -89,16 +89,16 @@ export function RevisionForm({ pins, setPins, working, onSend, rows, extra = fal
       <option value="current">{hasItems ? '핀·요청한 화면만' : '이 화면만'}</option><option value="all">모든 화면 함께</option></select></label>}
     {next !== undefined && <label className="block">깊이 <select value={String(deep)} disabled={busy} onChange={(e) => setDeep(e.target.value === 'true')}>
       <option value="false">빠른 다듬기</option><option value="true">깊게 다시 짜기</option></select></label>}
-    {pins.length > 0 && <ol className="space-y-1">{pins.map((p, n) => <li key={n} className="flex items-center gap-2">
+    {pins.length > 0 && <ol className="space-y-3">{pins.map((p, n) => <li key={n} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2">
       <span title={`${p.screen ? `${t ? t(p.screen) : p.screen} · ` : ''}${p.side === 'before' ? '전' : '후'} · ${p.width}px`}
         className="flex size-6 shrink-0 items-center justify-center rounded-full border-2 border-white bg-destructive text-[11.5px] font-bold text-white">{n + 1}</span>
       {many && p.screen && <button type="button" onClick={() => onScreen?.(p.screen!, p.width)}
         title={`${t ? t(p.screen) : p.screen} 화면으로 이동`}
-        className="shrink-0 rounded border border-border bg-secondary px-1.5 py-0.5 text-[11px] text-foreground hover:border-primary/60 hover:bg-primary/10">
+        className="max-w-full justify-self-start truncate rounded border border-border bg-secondary px-1.5 py-0.5 text-[11px] text-foreground hover:border-primary/60 hover:bg-primary/10">
         [{t ? t(p.screen) : p.screen}{next === undefined && ` · ${p.width}px`}]</button>}
       <input ref={n === pins.length - 1 ? lastRef : undefined} value={p.note} disabled={busy} aria-label={`핀 ${n + 1} 메모`} placeholder="이 자리에서 바꿀 것"
         onChange={(e) => setPins(pins.map((q, k) => k === n ? { ...q, note: e.target.value } : q))}
-        className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1.5" />
+        className={`min-w-0 rounded-md border border-input bg-background px-2 py-1.5 ${many && p.screen ? 'col-span-full row-start-2' : ''}`} />
       <Btn tone="ghost" aria-label={`핀 ${n + 1} 빼기`} disabled={busy} onClick={() => setPins(pins.filter((_, k) => k !== n))}>✕</Btn>
     </li>)}</ol>}
     <label className="block text-muted-foreground">전체 요청 (선택)

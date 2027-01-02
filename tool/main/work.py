@@ -36,7 +36,7 @@ from workspace import checkout, remove, worktrees
 
 # One lock with the wiki query's. A project switch reads every hold and
 # changes the project under it, so a hold can never land in between.
-from . import chat_attachments, decisions, memory, omm_header, query, runtime, subagent_tiers, tracing, work_journal
+from . import chat_attachments, decisions, frontend_design_skills, memory, omm_header, query, runtime, subagent_tiers, tracing, work_journal
 from .query import (NO_MODEL, _lock, checked_cell, current_repo, hold, keep, project, remember_model, resumable,
                     sse, streaming, work_model)
 
@@ -78,6 +78,7 @@ def close_all(wait: bool = True) -> list[threading.Thread]:
         turns = list(_turns.items())
         _queued.clear()
     for _, run in turns:   # flagged, never waited on: a launch resuming ends with its turn's thread, joined after
+        run.server_cut = not run.halt.is_set() and not awaiting_approval(run)
         run.halt.flag()
         run.chat.stop(run.halt)
     for chat in alive:
@@ -481,8 +482,10 @@ def waiting(path: str) -> bool:
     outside the worktree — carries `by` and waits on nobody."""
 
     run = _runs.get(path)
-    if run is None or run.done:
-        return False
+    return bool(run and not run.done and awaiting_approval(run))
+
+
+def awaiting_approval(run) -> bool:
     with run.wake:
         asked = {e["meta"].get("id") for e in run.events if e["kind"] == "approval" and "by" not in e["meta"]}
         answered = {e["meta"].get("id") for e in run.events if e["kind"] == "answered"}
@@ -1036,6 +1039,10 @@ def _outgoing_text(chat, path: Path, text: str, events, decide: bool, *, leaf=Fa
     return omm_header.attach_due(chat, path, text) if events is None and not decide and not leaf else text
 
 
+def stop_message(run) -> str:
+    return "서버 재시작으로 작업이 중단됐습니다." if getattr(run, "server_cut", False) else "사람이 멈춤"
+
+
 def _record_answer(path: Path, run: Run, final: str, failed: str, veil: Veil, meta: dict) -> None:
     # A partial answer is for display only. It must never drive a handoff or a check.
     interrupted = runtime.stopping.is_set() and run.halt.is_set()
@@ -1089,7 +1096,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
         elif decide:
             sent, shown, kind = decisions.start_turn(path, run, text)
             if run.halt.is_set():
-                sent, shown, kind = None, "사람이 멈춤", "error"
+                sent, shown, kind = None, stop_message(run), "error"
             if sent is None:
                 # Nothing goes to the CLI: a question for the person, or why not.
                 final, failed = (shown, "") if kind == "done" else ("", shown)
@@ -1113,8 +1120,13 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
                 if meta.pop("error", False):
                     failed = final or "완료된 답이 없다"
             elif ev.kind == "error":
-                meta = _error_usage(ev.meta)
-                failed = ev.text = "사람이 멈춤" if run.halt.is_set() else ev.text
+                usage = _error_usage(ev.meta)
+                if meta.get("tokens"):
+                    usage.pop("tokens", None)
+                elif usage.get("tokens"):
+                    usage["tokens_partial"] = True
+                meta.update(usage)
+                failed = ev.text = stop_message(run) if run.halt.is_set() else ev.text
             key = ("delta",) if ev.kind == "delta" else ("tool", item) if (item := output_of(ev.kind, ev.meta)) else None
             for kind, held, m in veil.rest() if ev.kind in ("done", "error") else ():   # the texts ended: held tails first
                 run.put({"kind": kind, "text": held, "meta": m, "session_id": ev.session_id, "parent_id": ev.parent_id})
@@ -1132,7 +1144,7 @@ def run_turn(path: Path, run: Run, text: str, release, decide: bool = False, rep
         errorlog.record("agent-exception", masked(f"{type(exc).__name__}: {exc}", hide) if hide else exc,
                         turn=run.turn, path=str(path))
         # A stop while the process started breaks the start, not the turn.
-        failed = "사람이 멈춤" if run.halt.is_set() else masked(f"{type(exc).__name__}: {exc}", hide)
+        failed = stop_message(run) if run.halt.is_set() else masked(f"{type(exc).__name__}: {exc}", hide)
         run.put({"kind": "error", "text": failed, "meta": {}, "session_id": chat.id, "parent_id": None})
     finally:
         try:
@@ -1168,17 +1180,27 @@ def restate(path: Path, run: Run) -> None:
     """After a compaction, the unfinished spec goes back into the running turn:
     a long task compacts many times, and each summary blurs the spec more."""
 
-    from . import specs  # `specs` imports this module
+    from . import oneshot_ui_text, specs  # `specs` imports this module
 
     spec = specs.owner(path)
     if not spec or spec.get("state") in ("머지됨", "정리됨"):
         return
     text = ("The context was just compacted. The task's spec is restated below; it is unfinished and it "
             "outranks the compacted summary.\n\n" + specs.system(path))
+    is_front = frontend_design_skills.is_frontend_spec(spec, path)
+    if is_front:
+        text += "\n\n" + frontend_design_skills.design_context(
+            frontend_design_skills.spec_kinds(spec), path=path, compacted=True)
+        front = (spec.get("oneshot") or {}).get("front") or {}
+        if art := oneshot_ui_text.art_section((front.get("ui_improve") or {}).get("concept") or {}):
+            text += "\n\n" + art
+        if getattr(run, "routed", False):
+            run.routed = False
     if header := omm_header.take_due(run.chat, path):
         text += "\n\n" + header
     if run.chat.steer(text):
-        run.put({"kind": "tool", "text": "압축 뒤 명세를 다시 넣었다", "meta": {},
+        message = "압축 뒤 명세와 프런트엔드 디자인 스킬을 다시 넣었다" if is_front else "압축 뒤 명세를 다시 넣었다"
+        run.put({"kind": "tool", "text": message, "meta": {},
                  "session_id": run.chat.id, "parent_id": run.chat.parent_id})
     elif header:
         omm_header.mark_due(run.chat)
@@ -1312,6 +1334,7 @@ def begin(path: Path, chat: ChatSession, text: str, release, run: Run | None = N
             remember(path, "user", text, turn=run.turn, provider=deepseek.of(chat), **({"person": True} if run.person else {}))
         with _lock:
             if runtime.stopping.is_set():
+                run.server_cut = not run.halt.is_set()
                 raise HTTPException(503, "서버가 종료 중이다. 다시 시작한 뒤 이어가라")
             _runs[str(path)] = run
             _turns[thread] = run

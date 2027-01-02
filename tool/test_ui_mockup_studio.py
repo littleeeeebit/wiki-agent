@@ -3,17 +3,19 @@ import json
 import threading
 from pathlib import Path
 from contextlib import nullcontext
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 from fastapi import HTTPException
 
 from main import refactor, ui_browser, ui_candidates, ui_fonts, ui_improve, ui_mockup_audit as audit
-from main import ui_consistency, ui_mockup_studio as studio, ui_mockups as mock, ui_visual
+from main import ui_consistency, ui_mockup_studio as studio, ui_mockups as mock, ui_sessions, ui_visual
 import test_ui_candidates
 
 mockup_run = test_ui_candidates.mockup_run
 mockup_reply = test_ui_candidates.mockup_reply
+STRONG = '```ui-keystone-review\n{"verdict":"pass","keep":"제목","critique":""}\n```'
+ART = dict(surface_mode="operate", protagonist_action="직접 입력을 중심에 두고 예시는 작게", aesthetic_thesis="잉크색 활자와 여백")
 
 
 GOOD = """<!doctype html><html><head><style id="ui-design-tokens">
@@ -243,6 +245,148 @@ def test_local_transfer_preserves_adjacent_content_and_disclosure_state():
         mock.check_transfer(original, moved.replace("Keep", "Leak"), [*selected, "#runtime-only"])
 
 
+@pytest.mark.parametrize("verdict,blocked_a,blocked_b,option,suffix,winner", [
+    ("pass", False, False, None, "", "a"),
+    ("refine", False, False, 1, "", "b"),  # SHA-256(a1920a375b1920b375) has an odd first byte.
+    ("pivot", False, False, 1, "1", "a"),
+    ("pivot", False, False, 1, "", "b"),
+    ("refine", True, True, 2, "1", "b"),
+    ("pass", True, False, None, "", "b"),
+    ("pivot", False, True, None, "", "a"),
+])
+def test_keystone_locks_only_the_floor_and_taste_winner(mockup_run, verdict, blocked_a, blocked_b, option, suffix, winner):
+    w, run = setup_studio(mockup_run, 2)
+    item = run["candidates"]["items"][0]
+    item.update(visual_review=True, concept=dict(name="Paper", line="Ledger", pc="Grid", phone="Stack", **ART))
+    job = studio.Studio(w, run, item)
+    job.draft.mkdir(parents=True)
+    views, turns, reviews = {}, [], []
+    defect = dict(tier="floor", what="잘림")
+    strong = verdict == "pass"
+    taste = {"verdict": verdict, "keep": "책 표지", "critique": "" if strong else "예시 축소"}
+
+    def generate(child, run, target, screens, prompt, path, images, tools, *, phase):
+        turns.append(phase.removeprefix("studio:"))
+        key = "a" if phase == "studio:keystone" else "b"
+        assert all(value in prompt for value in ART.values())
+        if key == "b":
+            assert images[:2] == tuple(studio.pictures(views["a"]["shots"]))
+            assert all(taste[k] in prompt for k in ("keep", "critique"))
+            assert ("잘림" in prompt) == blocked_a
+            if verdict == "pivot":
+                assert "Creative Pivot" in prompt and "clean slate" in prompt and "DOM skeleton" in prompt
+                assert "Current screen" not in prompt and "ui-patch:Home" not in prompt and not target["mockups"]
+            else:
+                assert "Current screen" in prompt and "ui-patch:Home" in prompt
+                assert Path(target["mockups"]["Home"]).name == "keystone-a.html"
+        return dict(html={"Home": GOOD.replace("Order history", key)}, summary=key,
+                    answers=[1 if key == "a" else 2], direction=f"style {key}")
+
+    def render(path, meta, prefix):
+        key = meta["summary"]
+        assert path.name == f"keystone-{key}.html"
+        shots = {}
+        for size in ("1920", "375"):
+            shot = job.draft / f"{prefix}{size}.png"
+            shot.write_bytes((key + size + (suffix if key == "b" and size == "375" else "")).encode())
+            shots[size] = str(shot)
+        views[key] = dict(shots=shots, audits={"375": dict(floor=[defect] if key == "a" and blocked_a else [])})
+        return views[key]
+
+    def asked(worker, run, phase, text, tag, validate, images, **opts):
+        reviews.append(tag)
+        assert opts["isolate"] and not opts["write"] and not opts["tools"] and not opts["git_check"]
+        assert "style a" not in text and "style b" not in text
+        manifest = json.loads(text)
+        assert {k: manifest[k] for k in ART} == ART and "Paper" not in text
+        if tag == "ui-keystone-review":
+            assert images == tuple(studio.pictures(views["a"]["shots"]))
+            return validate(taste)
+        assert tag == "ui-pairwise" and option is not None
+        order = "ab" if suffix else "ba"
+        assert images == tuple(p for key in order for p in studio.pictures(views[key]["shots"]))
+        assert [r["option"] for r in json.loads(text)["images"]] == [1, 1, 2, 2]
+        return validate(dict(winner=option, reason="입력 강조"))
+
+    with patch.object(mock, "generated", generate), patch.object(job, "render", render), \
+            patch.object(ui_sessions, "invalidate") as reset, patch.object(job, "turn", wraps=job.turn) as turn, \
+            patch.object(audit, "optional_impeccable_detect", side_effect=[[], [defect] if blocked_b else []]) as lint, \
+            patch.object(ui_improve, "asked", asked):
+        job.lock([])
+        job.lock([])  # Resuming a locked candidate must not repeat generation or either review.
+        state = job.state
+        assert state["draft_taste"] == {**taste, "pass": strong}
+        assert ui_visual.keystone_review(w, run, item, job.key, views["a"], job.folder) == state["draft_taste"]
+        if option:
+            cached = ui_visual.pairwise_pick(w, run, item, job.key, views["a"], views["b"], job.folder)
+            assert cached == state["keystone_pairwise"] == dict(winner=winner, reason="입력 강조")
+            assert json.loads(next((job.folder / "visual").glob("pairwise-*.json")).read_bytes()) == cached
+    assert reviews == ["ui-keystone-review"] + (["ui-pairwise"] if option else [])
+    assert turns == (["keystone"] if strong and not blocked_a else ["keystone", "polish"])
+    if len(turns) == 2:
+        assert turn.call_args.args[-1] == (None if verdict == "pivot" else Path(state["draft_html"]))
+    assert reset.call_count == (verdict == "pivot")
+    assert lint.call_count == len(turns)
+    assert state["stage"] == "fanout" and state["direction"] == f"style {winner}"
+    assert state["keystone_meta"] == state["screen_meta"]["Home"] and state["keystone_meta"]["summary"] == winner
+    assert state["keystone_meta"]["answers"] == [1 if winner == "a" else 2]
+    assert state["keystone_shots"] == views[winner]["shots"]
+    assert Path(state["keystone_html"]).name == f"keystone-{winner}.html"
+    assert state["completed_screens"] == {"Home": state["keystone_html"]}
+
+
+def test_blind_reviews_require_explicit_decisions_and_an_explanation_for_rejection():
+    legacy = {"pass": False, "keep": "표지", "critique": "예시 축소"}
+    assert ui_visual._taste(legacy, cached=True) == dict(legacy, verdict="refine")
+    assert ui_visual._taste({"pass": True, "keep": "제목", "critique": ""}, cached=True)["verdict"] == "pass"
+    for value in (legacy, dict(legacy, verdict="redo"), dict(legacy, verdict="pass"), {**legacy, "pass": 0, "verdict": "pivot"},
+                  dict(legacy, verdict="refine", critique=" "), dict(legacy, verdict="pivot", critique=""),
+                  dict(legacy, verdict="pivot", keep="x" * 601), dict(legacy, verdict="refine", critique=4), {}):
+        with pytest.raises(ValueError):
+            ui_visual._taste(value)
+    with pytest.raises(ValueError):
+        ui_visual._taste(dict(legacy, verdict=None), cached=True)
+    for winner in (True, 0, 3, "2"):
+        with pytest.raises(ValueError):
+            ui_visual._pick(dict(winner=winner, reason="표지"))
+
+
+def test_fixed_keystone_caches_only_valid_decisions_for_the_same_pixels(mockup_run, tmp_path):
+    _, run, w = mockup_run
+    screen = dict(run["screens"][0], size=[390, 844])
+    shot = tmp_path / "window.png"
+    shot.write_bytes(b"first")
+    view = dict(shots={"1920": str(shot)})
+
+    def review():
+        return ui_visual.keystone_review(w, run, {}, screen, view, tmp_path)
+
+    with patch.object(refactor, "turn", return_value=STRONG) as turn:
+        assert review() == review() and turn.call_count == 1
+        assert turn.call_args.args[5] == (shot,)
+        next((tmp_path / "visual").glob("keystone-*.json")).write_bytes(b'{"pass": true}')
+        assert review()["pass"] and turn.call_count == 2
+        shot.write_bytes(b"other")
+        assert review()["pass"] and turn.call_count == 3
+
+
+def test_legacy_keystone_cache_can_refine_but_cannot_decide_a_new_art_brief(mockup_run, tmp_path):
+    _, run, w = mockup_run
+    screen = dict(run["screens"][0], size=[390, 844])
+    shot = tmp_path / "draft.png"
+    shot.write_bytes(b"draft")
+    view = dict(shots={"1920": str(shot)})
+    with patch.object(refactor, "turn", return_value=STRONG) as turn:
+        with patch.object(ui_visual, "KEYSTONE_REVIEW", ui_visual._LEGACY_KEYSTONE):
+            ui_visual.keystone_review(w, run, {}, screen, view, tmp_path)
+        cache = next((tmp_path / "visual").glob("keystone-*.json"))
+        cache.write_bytes(b'{"pass":false,"keep":"type","critique":"reduce presets"}')
+        assert ui_visual.keystone_review(w, run, {}, screen, view, tmp_path)["verdict"] == "refine"
+        assert turn.call_count == 1
+        assert ui_visual.keystone_review(w, run, dict(concept=ART), screen, view, tmp_path)["verdict"] == "pass"
+        assert turn.call_count == 2
+
+
 def test_progressive_rounds_keep_the_selected_html_and_expand_only_the_requested_branch(mockup_run):
     from main import ui_adopt, ui_refine
 
@@ -253,12 +397,14 @@ def test_progressive_rounds_keep_the_selected_html_and_expand_only_the_requested
     group = run["candidates"]
     group.update(progressive=True, screens=[s["name"] for s in screens])
     for i in group["items"]:
-        i.update(visual_review=True, concept=dict(line=f"Direction {i['id']}", name="Design", pc="Grid", phone="Stack"))
+        i.update(visual_review=True, concept=dict(line=f"Direction {i['id']}", name="Design", pc="Grid", phone="Stack", **ART))
     run = ui_improve.update(w.repo.name, w.rid, screens=screens, candidates=group)
     turns, reviewed = [], []
     entries = threading.Barrier(2, timeout=30)
 
     def turn(child, run, text, system, where, images, **opts):
+        if child.phase == "studio:keystone-review":
+            return STRONG
         if child.phase == "studio:visual":
             reviewed.extend(r["screen"] for r in json.loads(text)["images"])
             return "```ui-visual\n" + json.dumps([
@@ -270,6 +416,7 @@ def test_progressive_rounds_keep_the_selected_html_and_expand_only_the_requested
                     '```ui-candidate\n{"label":"New orders","summary":"New title","answers":[],"folded":[]}\n```')
         name = text.split("Design only ")[1].split(" at ")[0]
         turns.append((child.phase, name))
+        assert all(value in text for value in ART.values())
         assert not opts.get("tools")
         if child.phase == "studio:keystone":
             assert "Other design directions" in text
@@ -346,6 +493,8 @@ def test_rendered_review_repairs_and_guards_adoption(mockup_run, rejected, progr
 
     def turn(child, run, text, system, where, images, **opts):
         phases.append(child.phase)
+        if child.phase == "studio:keystone-review":
+            return STRONG
         if child.phase == "studio:visual":
             assert opts["role_slot"] == "main" and not opts["write"] and not opts["tools"]
             assert len(images) == 2 and all(p.is_file() for p in images)
@@ -513,6 +662,8 @@ def test_recheck_siblings_after_repair_without_recapturing_them(mockup_run):
     repairs, reviews = [], []
 
     def turn(child, run, text, system, where, images, **opts):
+        if child.phase == "studio:keystone-review":
+            return STRONG
         if child.phase == "studio:visual":
             rows = json.loads(text)["images"]
             reviews.append([r["screen"] for r in rows])
@@ -769,6 +920,39 @@ def test_anchor_failure_releases_waiter(mockup_run):
     with patch.object(refactor, "turn", side_effect=RuntimeError("failed")) as turn, pytest.raises(RuntimeError, match="failed"):
         mock.built(w, run)
     assert turn.call_count == 1 and w.halt.is_set()
+
+
+@pytest.mark.parametrize("progressive, failure", [
+    (False, None), (False, RuntimeError("failed")), (False, refactor.Stop("cancelled")), (True, None)])
+def test_build_queued_invalidates_candidate_before_drop(mockup_run, progressive, failure):
+    w, run = setup_studio(mockup_run, 1)
+    run["candidates"]["progressive"] = progressive
+    items = run["candidates"]["items"]
+    items[0]["studio"] = {"keystone_meta": {"summary": "Home"}, "keystone_shots": {}}
+    cleanup = Mock()
+    with (patch.object(mock, "bare_checkout"), patch.object(studio.Studio, "lock"),
+          patch.object(studio.Studio, "finish", side_effect=failure),
+          patch.object(ui_sessions, "invalidate", cleanup.invalidate),
+          patch.object(ui_improve, "dropped", cleanup.dropped),
+          pytest.raises(type(failure), match=str(failure)) if failure else nullcontext()):
+        studio.build_queued(w, run, items)
+    expected = [call.invalidate(w.repo.name, w.rid, 1)]
+    if not progressive:
+        expected.append(call.dropped(w.repo, mock.worktree_home(w.repo) / f"ui-mock-{w.rid}-1"))
+    assert cleanup.mock_calls == expected
+
+
+def test_build_queued_failed_close_skips_drop_and_releases_waiter(mockup_run):
+    repo, run, w = mockup_run
+    events = [threading.Event(), threading.Event()]
+    with (patch.object(studio, "threading", Event=Mock(side_effect=events)),
+          patch.object(mock, "bare_checkout"), patch.object(studio.Studio, "lock", side_effect=RuntimeError("anchor")),
+          patch.object(ui_sessions, "invalidate", side_effect=RuntimeError("lease held")) as invalidate,
+          patch.object(ui_improve, "dropped") as dropped, pytest.raises(RuntimeError, match="lease held")):
+        studio.build_queued(w, run, run["candidates"]["items"])
+    invalidate.assert_called_once_with(repo.name, w.rid, 1)
+    dropped.assert_not_called()
+    assert all(event.is_set() for event in events) and w.halt.is_set()
 
 
 def test_detector_cleanup_after_deadline_keeps_completed_result(tmp_path):

@@ -13,7 +13,7 @@ import pytest
 from fastapi import HTTPException
 
 from main import (oneshot, oneshot_brief as brief, oneshot_build, oneshot_front, oneshot_profile, oneshot_review,
-                  oneshot_sheet as sheet, oneshot_spec, specs)
+                  oneshot_sheet as sheet, oneshot_spec, oneshot_ui, specs)
 from test_main import no_machine_settings  # noqa: F401 — the fixture is autouse
 from test_oneshot_core import DESIGN, GLOSSARY, REQS, answer
 from test_oneshot_spec import fenced, o, on_sheet, world  # noqa: F401 — `world` is the temporary worktree's fixture
@@ -256,13 +256,27 @@ def test_several_kinds_board_takes_a_first_screen_for_each_kind_then_designs_the
     frequency = {"read": "every", "history": "rarely"}
     with pytest.raises(HTTPException, match="종류마다"):
         oneshot_front.submit_board("budget", oneshot_front.Board(frequency=frequency, first_screen="한 줄"))
+    body = oneshot_front.Board(frequency=frequency, first_screen={"android": "  번역을   켠다 ", "webapp": "기록을 본다"})
     started = []
-    with patch.object(oneshot_spec, "start", lambda repo, worker, *a, **k: started.append((worker, k))):
-        oneshot_front.submit_board("budget", oneshot_front.Board(frequency=frequency, first_screen={
-            "android": "  번역을   켠다 ", "webapp": "기록을 본다"}))
+    with patch.object(oneshot_front, "WEBAPP_BOARD", None), \
+         patch.object(oneshot_spec, "start", lambda repo, worker, *a, **k: started.append((worker, k))):
+        oneshot_front.submit_board("budget", body)
     assert [w for w, _ in started] == ["frontend"] and not o().get("stopped")
     assert started[0][1]["first_screen"] == {"android": "번역을 켠다", "webapp": "기록을 본다"}
     assert started[0][1]["frequency"] == frequency
+
+    with patch.object(oneshot_ui.ui_improve, "RUNS", several.parent / "ui-runs"), \
+         patch.object(oneshot_ui.ui_improve, "launch") as launch:
+        assert oneshot_front.extra(oneshot_spec.spec_of("budget"))["board"]["interactive"]
+        result = oneshot_front.submit_board("budget", body.model_copy(update={"direct": True}))
+    launch.assert_called_once()
+    run = launch.call_args.args[1]
+    assert result["stage"] == "r2" and o()["ui_run"] == run["id"] and not o().get("stopped")
+    assert run["oneshot"]["first_screen"] == started[0][1]["first_screen"]
+    assert run["oneshot"]["frequency"] == frequency and run["oneshot"]["kinds"] == KINDS
+    assert run["candidates"]["direct"] is True
+    prompt = oneshot_ui.oneshot_ui_text.concept_text(run["oneshot"], concepts=2, limits="", labelled="", direct=True)
+    assert "Use no tools or external references" in prompt and "WebFetch" not in prompt
 
 
 def test_several_kinds_with_or_without_desktop_wait_nowhere(several):

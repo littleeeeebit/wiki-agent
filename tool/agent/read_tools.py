@@ -87,10 +87,21 @@ def save_diff(repo: Path, diff: str) -> list[tuple[int, int]]:
 
 def numbered(content: list[str], args: dict) -> str:
     start, limit = args.get("offset", 1), args.get("limit", 200)
-    out = [f"{i}: {line}" for i, line in enumerate(content, 1) if start <= i < start + limit]
-    out.append(f"(전체 {len(content)}줄; 다음 offset={start + limit})")
-    result = "\n".join(out)
-    return result if len(result) <= 60_000 else result[:60_000] + "\n(출력 제한: limit을 줄여 다시 읽어라)"
+    out = []
+    size = 0
+    for i, line in enumerate(content[start - 1:start - 1 + limit], start):
+        row = f"{i}: {line}"
+        if size + len(row) > 59_900:
+            if not out:
+                more = f"다음 offset={i + 1}" if i < len(content) else "끝"
+                return row[:59_900] + f"\n({i}줄의 일부만 표시. {more})"
+            break
+        out.append(row)
+        size += len(row) + 1
+    end = start + len(out)
+    more = f"다음 offset={end}" if end <= len(content) else "끝"
+    out.append(f"(전체 {len(content)}줄; {more})")
+    return "\n".join(out)
 
 
 def scoped_bytes(path: Path, scopes: tuple[Path, ...], limit: int) -> bytes:

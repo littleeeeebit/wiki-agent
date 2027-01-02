@@ -1,0 +1,5 @@
+# Step 94 — Keep interrupted attempts from displacing repair evidence
+
+The first live request after resumption carried one measured change, one interruption and two pre-measurement events in its four history slots. Both earlier unsuccessful variations on the same metric had fallen out. The complete history and comparison still existed.
+
+For recent measurement repair history use the last four decided measurements when the latest decided candidate reached measurement, including after an interruption. Use the existing scoped history in chronological order. Preserve the normal blocker instructions, relevant newer failures before measurement, other stages, and the original immutable audit trail. Keep the current cap and neutral descriptions. Do not merge commits, infer a cause, claim unrun work passed or change any scoring or decision. Reuse the existing selection of the latest evaluated candidate. No additional logs, calls, state or validation stages. No oververification or reward hacking. Extend the existing example with intervening blocked and interrupted rows to show that earlier measured changes still arrive within four rows.

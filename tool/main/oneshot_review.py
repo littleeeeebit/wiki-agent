@@ -30,14 +30,19 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from agent import read_tools
+from common import masked
 
-from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_fake, oneshot_fix, oneshot_front, oneshot_measure_scope, oneshot_slice, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
+from . import oneshot, oneshot_answers, oneshot_build, oneshot_desktop, oneshot_fake, oneshot_fix, oneshot_front, oneshot_harness, oneshot_measure_scope, oneshot_slice, oneshot_spec, runtime, specs, work  # noqa: F401 — `oneshot_front` registers `split`
+from . import oneshot_convergence_progress as progress
+from . import oneshot_sla_timeout
 from .oneshot_profile import environment, kinds_of, shape
 from .query import ROOT, _lock as work_lock, hold
+from .oneshot_fake import faked_file
 from .oneshot_kept import measured_text
 from .oneshot_refusal import area_of, blocking_indices, ruled_out, waits
-from .oneshot_measurement_evidence import pre_problem, zero_diff_fix_skips_measure
+from .oneshot_measurement_evidence import measured, pre_problem, zero_diff_fix_skips_measure
 from .oneshot_contract import evidence_return, owing as owing
+from .oneshot_merge import needs_full_gate as _needs_full_gate
 
 SEVERITIES = ("P0", "P1", "P2")
 DEVICE_KINDS = ("android", "desktop")   # the kinds whose S7 runs the app on a device the host's tests cannot
@@ -131,7 +136,46 @@ def seen_at(spec: dict, store):
         gone()
 
 
-def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
+def _is_ancestor(tree: Path, older: str, newer: str) -> bool:
+    if not older or not newer or older == newer:
+        return False
+    try:
+        return specs.sh(["git", "merge-base", "--is-ancestor", older, newer], tree, 30).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def _verified_anchor(seen_o: dict, tree: Path, base: str, head: str) -> str:
+    """Return `built_head` when it already passed preliminary review/gate and is an ancestor of `head`."""
+
+    built_anchor = str(seen_o.get("built_head") or "")
+    if not built_anchor or built_anchor in (head, base):
+        return ""
+    rrsi_hist = (seen_o.get("rrsi") or {}).get("history") or []
+    if not any(r.get("head") == built_anchor and (r.get("probe") or (r.get("evaluation") or {}).get("level", 0) >= 1)
+               for r in rrsi_hist):
+        return ""
+    return built_anchor if _is_ancestor(tree, built_anchor, head) else ""
+
+
+def _probe_anchor(seen_o: dict, tree: Path, base: str, head: str) -> tuple[str, str]:
+    """Best incremental anchor for a preliminary review probe (newest reviewed ancestor > verified built_head)."""
+
+    verified = _verified_anchor(seen_o, tree, base, head)
+    prev_reviews = seen_o.get("reviews") or []
+    last_reviewed = str(prev_reviews[-1].get("head") or "") if prev_reviews else ""
+    if last_reviewed and last_reviewed not in (head, base) and _is_ancestor(tree, last_reviewed, head):
+        # Prefer the just-reviewed HEAD whenever it is strictly newer than `base` (and `verified`, if any),
+        # so follow-up preliminary rounds inspect only the repair delta instead of re-reading 300 KB.
+        floor = verified or base
+        if not floor or last_reviewed == floor or _is_ancestor(tree, floor, last_reviewed):
+            return last_reviewed, "the last independently reviewed HEAD"
+    if verified:
+        return verified, "the previously verified HEAD"
+    return "", ""
+
+
+def frozen(spec: dict, seen: Path, rules: dict | None = None) -> tuple[str, str, int | None]:
     """`(head, how to read the diff, lines it adds)` for the approved `built_head`: the diff from the slice's base
     (`slice_base`) — the base commit for an unsliced run — written for `pr_diff` in the reviewer's checkout `seen`
     and kept as the record. A moved tree is `MovedError`."""
@@ -140,22 +184,75 @@ def frozen(spec: dict, seen: Path) -> tuple[str, str, int | None]:
     if not head:
         raise ValueError("빌드를 통과한 HEAD 가 없다 — 빌드 검사 뒤에 리뷰한다")
     base = oneshot_slice.base(spec)
-    if why := moved(spec, tree, "review_head" if oneshot_slice.reading(spec).get("review_head") else "built_head"):
+    seen_o = oneshot_slice.reading(spec)
+    is_probe = bool(seen_o.get("review_head"))
+    if why := moved(spec, tree, "review_head" if is_probe else "built_head"):
         raise MovedError(why)
-    done = specs.sh(["git", "diff", "--no-color", base, head], tree, 120)
-    if done.returncode:
-        raise ValueError(f"리뷰할 diff 를 읽지 못했다 — {(done.stderr or '').strip()[-300:]}")
+    if is_probe:
+        anchor, anchor_label = _probe_anchor(seen_o, tree, base, head)
+    else:
+        anchor = rules["since"] if rules is not None else narrowing(seen_o, tree, base, head)
+        anchor_label = "the last reviewed HEAD"
+    diff_base = base
+    if anchor:
+        try:
+            inc = specs.sh(["git", "diff", "--no-color", anchor, head], tree, 120)
+            if not inc.returncode and inc.stdout.strip():
+                done, diff_base = inc, anchor
+        except subprocess.TimeoutExpired:
+            pass
+    if diff_base == base:
+        if rules is not None and not is_probe:
+            rules.update(changed=None, since=None)
+        done = specs.sh(["git", "diff", "--no-color", base, head], tree, 120)
+        if done.returncode:
+            raise ValueError(f"리뷰할 diff 를 읽지 못했다 — {(done.stderr or '').strip()[-300:]}")
     (store.folder / f"review-{head[:12]}.diff").write_text(done.stdout, encoding="utf-8", newline="\n")
-    read_tools.save_diff(seen, done.stdout)
+    spans = read_tools.save_diff(seen, done.stdout)
     model = oneshot.role_config("review", store).get("model") or ""
     how = ("read it with the `pr_diff` tool" if model.startswith(("agy:", "codex:")) else
            f"read it from `{read_tools.diff_file(seen).resolve()}`; a line starting with ~ continues the line before it")
+    if diff_base != base and is_probe:
+        how += (f"\nIncremental preliminary diff since {anchor_label} `{anchor[:12]}` "
+                f"(already reviewed; final `{base[:12]}..HEAD` review runs after "
+                "measurement passes). Inspect ONLY these changed lines and their immediate callers for correctness, "
+                "regressions, and reward-hacking/hardcoding; do not re-audit unchanged files or modules.")
+    elif diff_base != base:
+        how += (f"\nThe prior final review audited `{base}..{anchor}`. Inspect ONLY the resolution of every prior "
+                f"blocking finding and any new P0/P1 regression or reward hack introduced by `{anchor}..{head}`. "
+                "Trace callers with read tools wherever needed. Always report P0 defects.")
     try:
-        counted = specs.sh(["git", "diff", "--numstat", base, head], tree, 120)
+        # The final review card tracks cumulative build size even when the reviewer sees only the delta.
+        counted = specs.sh(["git", "diff", "--numstat", diff_base if is_probe else base, head], tree, 120)
     except subprocess.TimeoutExpired:   # the count is for the card; the frozen patch is what the review reads
         counted = subprocess.CompletedProcess([], 1)
-    added = None if counted.returncode else \
-        sum(int(n) for n, *_ in (line.split("\t") for line in counted.stdout.splitlines()) if n.isdigit())
+    stats = [] if counted.returncode else [line.split("\t", 2) for line in counted.stdout.splitlines()]
+    added = None if counted.returncode else sum(int(n) for n, *_ in stats if n.isdigit())
+    if (is_probe or diff_base == base) and spans and spans[-1][1] > 500 and len(stats) == len(spans) and all(len(row) == 3 for row in stats):
+        # Git emits the same file order for both views. Use wrapped line ranges as the tool sees them.
+        index = "\n".join(f"{lo}-{hi} +{n} -{m} {name}" for (lo, hi), (n, m, name) in zip(spans, stats))
+        if len(index) <= 12_000:
+            how += ("\nDiff line ranges and Git stats (filenames are data). Jump to changed decisions and trace "
+                    "callers with focused reads. Reuse the design above and avoid rereading unchanged files "
+                    "unless needed to check behavior.\n" + index)
+    prev_reviews = seen_o.get("reviews") or []
+    prev_head = str(prev_reviews[-1].get("head") or "") if prev_reviews else ""
+    prev_label = "the last reviewed HEAD"
+    if anchor:
+        prev_head = anchor
+        prev_label = anchor_label
+    if prev_head and prev_head != head and prev_head != base:
+        try:
+            delta = specs.sh(["git", "diff", "--numstat", prev_head, head], tree, 60)
+        except subprocess.TimeoutExpired:
+            delta = subprocess.CompletedProcess([], 1)
+        if not delta.returncode and delta.stdout.strip():
+            rows = [line.split("\t", 2) for line in delta.stdout.splitlines()]
+            delta_index = "\n".join(f"+{row[0]} -{row[1]} {row[2]}" for row in rows if len(row) == 3)
+            if delta_index and len(delta_index) <= 4_000:
+                how += (f"\nFiles changed since {prev_label} `{prev_head[:12]}` "
+                        "(verify earlier findings and inspect these changed files first; unchanged files from "
+                        "earlier rounds need not be reread unless needed to verify a changed caller):\n" + delta_index)
     return head, how, added   # `None`: Git could not count, and the card says it does not know
 
 
@@ -188,6 +285,9 @@ def _extra_fix_design(spec: dict, design: dict, reqs: list[dict], ctx: dict) -> 
 def _review_part(spec: dict) -> tuple[dict, list[dict], dict]:
     design, reqs = oneshot_slice.part(spec)
     slice_ = oneshot_slice.current(spec)
+    if modules := oneshot_slice.revision_modules(spec["oneshot"]):
+        design, reqs = _extra_fix_design(spec, design, reqs, {"modules": modules, "calls": [], "requirements": []})
+        return design, reqs, {"revision_modules": modules}
     if not slice_.get("resume_slice"):
         return design, reqs, {}
     plan = None
@@ -202,16 +302,128 @@ def _review_part(spec: dict) -> tuple[dict, list[dict], dict]:
     return merged_design, merged_reqs, ctx
 
 
+def _compact_probe_design(o: dict, seen: dict, design: dict, reqs: list[dict],
+                          fix_ctx: dict, how: str) -> tuple[str, str]:
+    """On large frontier preliminary probes, inline full JSON for active/touched items and a
+    compact 1-line ID index for untouched items (full contract lives in `docs/design/`)."""
+
+    raw_design = json.dumps(design, ensure_ascii=False)
+    raw_reqs = json.dumps(reqs, ensure_ascii=False)
+    if len(raw_design) + len(raw_reqs) <= 24_000:
+        return raw_design, raw_reqs
+    from .oneshot_tell import retell_history
+    row = oneshot_slice.current({"oneshot": o})
+    focus = {str(i) for key in ("modules", "tests", "requirements") for i in row.get(key) or ()}
+    if row:
+        # part() has already resolved implicit test ownership for older designs.
+        focus.update(str(t["id"]) for t in design.get("tests") or [] if t.get("id"))
+    recent, refs = retell_history(o)
+    if recent:
+        focus.update(recent[-1].get("changed") or ())
+    for group in design.values():
+        if isinstance(group, list):
+            for item in group:
+                if isinstance(item, dict) and item.get("id") in focus:
+                    focus.update(str(d) for d in item.get("depends_on") or () if str(d).startswith("R"))
+    brief = (seen.get("last_defect_brief") or {}).get("brief") if isinstance(seen.get("last_defect_brief"), dict) else None
+    if isinstance(brief, dict):
+        focus.update(str(r) for r in (brief.get("affected_requirements") or ()) if r)
+        focus.update(str(b.get("module")) for b in (brief.get("suspected_boundaries") or ()) if isinstance(b, dict) and b.get("module"))
+    for rev in reversed(seen.get("reviews") or ()):
+        if rev.get("verdict") == "approve":
+            break
+        for f in blocking(rev, seen):
+            focus.update(str(b) for b in (f.get("breaks") or ()) if b)
+    for k in ("revision_modules", "modules", "requirements"):
+        focus.update(str(x) for x in (fix_ctx.get(k) or ()) if x)
+    # Also mark any design item whose id or name/test_name appears in the incremental diff summary `how`.
+    how_l = how.lower()
+    by_id: dict[str, dict] = {}
+    for items in design.values():
+        if isinstance(items, list):
+            for it in items:
+                if isinstance(it, dict) and it.get("id"):
+                    iid = str(it["id"])
+                    by_id[iid] = it
+                    tokens = [iid, str(it.get("name") or ""), str(it.get("test_name") or "")]
+                    if any(len(t) >= 3 and t.lower() in how_l for t in tokens):
+                        focus.add(iid)
+    # Include direct `calls` (outside/peer modules) of focused modules without pulling every
+    # unrelated requirement from shared core modules into full JSON on a preliminary probe.
+    for iid in list(focus):
+        if it := by_id.get(iid):
+            for dep in (it.get("calls") or ()):
+                if isinstance(dep, str) and dep and not dep.startswith("R"):
+                    focus.add(dep)
+    if not focus:
+        return raw_design, raw_reqs
+    compact_design: dict[str, object] = {}
+    omitted_design = 0
+    for sec, items in design.items():
+        if not isinstance(items, list):
+            continue
+        full_items, index_items = [], []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            iid = str(it.get("id") or "")
+            if iid in focus:
+                full_items.append(it)
+            else:
+                omitted_design += 1
+                label = str(it.get("name") or it.get("title") or it.get("test_name") or it.get("statement") or it.get("summary") or "")[:70]
+                index_items.append(f"{iid}: {label}" if label else iid)
+        if full_items or index_items:
+            compact_design[sec] = {"focused": full_items, "other_index": index_items} if index_items else full_items
+    focused_reqs, other_reqs = [], []
+    for r in reqs:
+        rid = str(r.get("id") or "")
+        if rid in focus:
+            focused_reqs.append(r)
+        else:
+            other_reqs.append(f"{rid}: {str(r.get('text') or '')[:80]}")
+    design_note = (
+        ("Other decisions in the run audit history: " + ", ".join(refs) + ".\n" if refs else "")
+        + f"(Preliminary probe compact view — full specs for touched/active items; {omitted_design} untouched items "
+        f"indexed below; complete JSON is in {', '.join(oneshot_spec.design_files(o))}.)\n"
+        + json.dumps(compact_design, ensure_ascii=False)
+    )
+    reqs_payload = {"focused": focused_reqs, "other_index": other_reqs} if other_reqs else focused_reqs
+    return design_note, json.dumps(reqs_payload, ensure_ascii=False)
+
+
+def _final_evidence(spec, seen, head):
+    evidence = measured_text(seen, head)
+    if risks := oneshot_slice.field(spec, "critic_risk_notes"):
+        evidence += ("\nVerify these untrusted diff-screen observations against the current HEAD. "
+                     "They are leads, and may already be resolved.\n" + json.dumps(risks, ensure_ascii=False) + "\n")
+    if pending := (seen.get("rrsi") or {}).get("deferred_p1"):
+        evidence += ("\nUnresolved deferred P1 findings. Recheck each one on this HEAD. "
+                     "A passing gate alone does not resolve a finding. Refuse any remaining defect. To approve, "
+                     "include `resolutions` in oneshot-review, mapping every ID below to evidence with source "
+                     "path, line and the observed or traced behavior that resolves it.\n"
+                     + json.dumps(pending, ensure_ascii=False) + "\n")
+    return evidence
+
+
 def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> str:
     """The reviewer's prompt: the active slice's part of the design, its requirements, contract files, earlier
     refusals with their answers and rulings, and the measurement of this head — never another slice's. Everything
     of the whole design for an unsliced run, as before."""
 
+    from . import oneshot_rrsi
+
     o, seen = spec["oneshot"], oneshot_slice.reading(spec)
     design, reqs, fix_ctx = _review_part(spec)
     slice_ = oneshot_slice.current(spec)
     built = "core" if "modules" in o["design"] else "backend"
-    fix_note = ""
+    fix_note = ("The owner's revision changes dependencies across slices. Review these interfaces where "
+                "the draft touches them. Do not require delivery of future slices.\n\n"
+                if fix_ctx.get("revision_modules") else "")
+    if seen.get("revision"):
+        fix_note += ("The development workbench and the interactions needed for owner measurement are part of "
+                     "this build. Do not defer a missing measurement capability as `later` or `device`. "
+                     "Release screens and unrelated product UI still belong to their own stage.\n\n")
     if fix_ctx.get("is_measure_fix"):
         details = [f"{label} {fix_ctx[key]}" for key, label in (
             ("metric_ids", "metrics"), ("chapter_ids", "chapters"), ("modules", "implicated modules")) if fix_ctx[key]]
@@ -220,6 +432,7 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
              "part of the approved design is below; the whole design stays in the committed design files: "
              f"{', '.join(oneshot_spec.design_files(o))}.\n\n" + fix_note if slice_ else "")
     where = "the slice base" if slice_ else "the base commit"
+    base = (rules or {}).get("since") or oneshot_slice.base(spec)
     empty_diff_note = (
         "\n\nNote: `slice_base..HEAD` has zero changes because the builder reports this slice is already "
         "implemented on `main`. Inspect the actual files in the checkout for every module and requirement of "
@@ -235,18 +448,39 @@ def review_text(spec: dict, head: str, how: str, rules: dict | None = None) -> s
             "or the defect is already fixed on `main`. If the defect remains, refuse with a concrete P1 finding "
             "so the builder must commit a fix."
         )
-    evidence = ("\nPreliminary code review after a repair. Only the quick local contract passed. "
-                "Inspect the code and test selection. Approval requests the full gate, measurement and a "
-                "fresh final review. Do not infer runtime success or refuse for pending measurements.\n"
-                if seen.get("review_head") else measured_text(seen, head))
-    return (f"Review HEAD `{head}` of this repository's {built} build.\n\n" + scope +
-            f"The approved design:\n\n{json.dumps(design, ensure_ascii=False)}\n\nThe requirements:\n\n"
-            f"{json.dumps(reqs, ensure_ascii=False)}\n\nThe environment profile and the stack:\n\n"
+    is_probe = bool(seen.get("review_head"))
+    tier = oneshot_harness.profile(o, "review")["tier"]
+    if is_probe and tier == "frontier":
+        design_blob, reqs_blob = _compact_probe_design(o, seen, design, reqs, fix_ctx, how)
+    else:
+        design_blob = json.dumps(design, ensure_ascii=False)
+        reqs_blob = json.dumps(reqs, ensure_ascii=False)
+    evidence = _final_evidence(spec, seen, head) if not is_probe else (
+        "\nPreliminary independent review before real measurement. "
+        + ("Only the quick local contract passed. " if seen.get("review_runner") else "Server tests are pending. ")
+        + "Inspect the code and test selection. Approval requests the full gate, measurement and a "
+          "fresh final review. Do not infer runtime success or refuse for pending measurements.\n")
+    if (rules or {}).get("probe"):
+        evidence += ("On approval include a top-level Korean `probe` in oneshot-review. State your strongest "
+                     "concrete counterexample attempt, the changed source path and line, and why the code handles "
+                     "it. If it actually breaks the contract, refuse with findings and `repro` instead.\n")
+    return (f"Review HEAD `{head}` of this repository's {built} build.\n\n" + scope + oneshot_slice.plan_context(spec, slice_) +
+            f"The approved design:\n\n{design_blob}\n\nThe requirements:\n\n"
+            f"{reqs_blob}\n\nThe environment profile and the stack:\n\n"
             f"{environment(o)}\n\nThe pinned contract tests, unchanged since "
-            f"`{seen.get('tests_head', '')}`: {', '.join(seen.get('contract') or [])}.\n\nThe whole diff from {where} "
-            f"`{oneshot_slice.base(spec)}` to HEAD: {how}.\n" + evidence + empty_diff_note
-            + earlier_text(seen.get("reviews") or []) + answers_text(seen) + rulings_text(seen) + "\n"
-            + ROUNDS_PROMPT.replace("{kinds}", ", ".join(kinds_of(o))) + rules_text(rules or {}))
+            f"`{seen.get('tests_head', '')}`: {', '.join(seen.get('contract') or [])}.\n\nThe diff from {where} "
+            f"`{base}` to HEAD: {how}.\n" + evidence + empty_diff_note
+            + oneshot_sla_timeout.review_advisory(spec, head, base, design, reqs)
+            + earlier_text(seen.get("reviews") or []) + answers_text(seen)
+            + rulings_text(seen, compact=is_probe or tier == "frontier")
+            + oneshot_rrsi.review_pruned_text(seen) + "\n"
+            + ROUNDS_PROMPT.replace("{kinds}", ", ".join(kinds_of(o))) + rules_text(rules or {})
+            + oneshot_rrsi.evaluation_prompt(
+                reqs,
+                is_probe=is_probe,
+                review_round=len(seen.get("reviews") or ()) + 1,
+                harness_tier=tier,
+            ))
 
 
 def answers_text(o: dict) -> str:
@@ -259,16 +493,32 @@ def answers_text(o: dict) -> str:
             f"test it committed to pin the behaviour it defends:\n\n```json\n{json.dumps(given, ensure_ascii=False)}\n```\n")
 
 
-def rulings_text(o: dict) -> str:
-    lines = [f"- `{r.get('area') or a}`: {KEEPS[r['keep']]}"
-             + (f" — {r['note']}" if r.get("note") else "")
-             for a, r in (o.get("rulings") or {}).items()]
-    lines.extend(f"- `{r['area']}`: keep only the `fake` in `{path}` — {r['note']}"
+def _short_ruling(text: str, limit: int) -> str:
+    clean = " ".join(str(text or "").split())
+    return clean if len(clean) <= limit else clean[:limit].rstrip() + "…"
+
+
+def rulings_text(o: dict, *, compact: bool = False) -> str:
+    lines = []
+    for a, r in (o.get("rulings") or {}).items():
+        automatic = r.get("by") == "arbiter"
+        prefix = "[자동 중재] " if automatic else "[주인 결정] "
+        decision = "중재 설계" if automatic and r["keep"] == "owner" else KEEPS[r["keep"]]
+        note = _short_ruling(r.get("note") or "", 100) if compact else (r.get("note") or "")
+        line = f"- `{r.get('area') or a}`: {prefix}{decision}" + (f" — {note}" if note else "")
+        if checks := r.get("verification"):
+            if compact:
+                head_check = _short_ruling(checks[0], 130)
+                extra = f" (+{len(checks) - 1}건)" if len(checks) > 1 else ""
+                line += f" (검증: {head_check}{extra})"
+            else:
+                line += " (검증 조건: " + "; ".join(checks) + ")"
+        lines.append(line)
+    lines.extend(f"- `{r['area']}`: keep only the `fake` in `{path}` — {_short_ruling(r['note'], 100) if compact else r['note']}"
                  for files in (o.get("fake_rulings") or {}).values() for path, r in files.items())
     if not lines:
         return ""
-    return ("\nThe owner ruled on these areas, where the builder and the review could not both be met. The "
-            "ruling is part of the approved design:\n\n" + "\n".join(lines) + "\n")
+    return "\nThese binding rulings are part of the approved design:\n\n" + "\n".join(lines) + "\n"
 
 
 def anchors(spec: dict) -> set[str]:
@@ -294,12 +544,22 @@ def blocking(found: dict, o: dict | None = None) -> list[dict]:
     return [found["findings"][i] for i in blocking_indices(o or {}, found)]
 
 
-def narrowing(reviews: list[dict]) -> bool:
-    """The last two reviews refused, the later with no fewer blocking findings: the repairs are not converging,
-    so the next round reads what changed since rather than finding new cases in code it already read."""
-
-    last = reviews[-2:]
-    return len(last) == 2 and all(r["verdict"] == "refuse" for r in last) and len(blocking(last[1])) >= len(blocking(last[0]))
+def narrowing(o, tree, base, head):
+    """Only an independently audited ancestor in this lane can cover the unchanged prefix."""
+    if o.get("review_head"):
+        return ""
+    for r in reversed(o.get("reviews") or []):
+        if r.get("is_probe") or r.get("probe") or r.get("focus") == "probe":
+            continue
+        prev = r.get("head")
+        if r.get("verdict") != "refuse" or not blocking(r, o) or prev in (base, head):
+            return ""
+        # Legacy preliminary refusals lacked a flag and did not run a measurement.
+        if "is_probe" not in r and o.get("measures") and not any(
+                m.get("head") == prev and m.get("status") in ("passed", "owner") for m in o["measures"]):
+            continue
+        return prev if _is_ancestor(tree, prev, head) and _is_ancestor(tree, base, prev) else ""
+    return ""
 
 
 def changed_lines(tree: Path, since: str, head: str) -> dict[str, list[tuple[int, int]]] | None:
@@ -356,20 +616,6 @@ def touched(location: str, changed: dict[str, list[tuple[int, int]]]) -> bool:
     return bool(m) and any(a <= int(m[2]) <= b for a, b in changed.get(canonical(m[1]), []))
 
 
-def faked_file(root: Path, file) -> Path | None:
-    """The test file a `fake` finding names in `file`, its path in the checkout `root` exactly as written, no line
-    or column and nothing trimmed, or None when that is no file inside `root`. A path outside `root` is never
-    probed, and one the disk refuses to read is no file: either way the reviewer is asked again."""
-
-    if not (isinstance(file, str) and file) or not Path(os.path.normpath(root / file)).is_relative_to(os.path.normpath(root)):
-        return None
-    try:
-        path = Path(os.path.realpath(root / file))
-        return path if path.is_relative_to(os.path.realpath(root)) and path.is_file() else None
-    except (OSError, ValueError):
-        return None
-
-
 def pinned(root: Path, file: str, pins) -> bool:
     """`file` is one of the pinned contract tests `pins`, each read in the same checkout: the same file on disk,
     however either is spelled (`./`, letter case on Windows), and never another file that only looks alike. False
@@ -412,12 +658,15 @@ def ruled(spec: dict, tree: Path, head: str) -> dict:
     for f in refusals(reviews):
         rounds.setdefault(area_of(f), set()).add(f["round"])
     rounds.pop("", None)
-    changed = changed_lines(tree, reviews[-1]["head"], head) if narrowing(reviews) else None
+    since = narrowing(o, tree, oneshot_slice.base(spec), head)
+    changed = (changed_lines(tree, since, head) or None) if since else None
     # The answers to the last refusal: each is met by a rebuttal, or its finding is left out.
     answered = {area_of(a) for a in o.get("answers") or [] if a.get("round") == len(reviews)} - {""}
     ruled = {a for a, r in (o.get("rulings") or {}).items() if r.get("keep") == "build"}
-    return {"anchors": anchors(spec), "known": set(rounds), "repeated": {a for a, n in rounds.items() if len(n) >= 2},
-            "changed": changed, "since": reviews[-1]["head"] if changed is not None else None,
+    return {"probe": bool(o.get("review_head") and o.get("rrsi")),
+            "deferred_p1": {} if o.get("review_head") else (o.get("rrsi") or {}).get("deferred_p1") or {},
+            "anchors": anchors(spec), "known": set(rounds), "repeated": {a for a, n in rounds.items() if len(n) >= 2},
+            "changed": changed, "since": since if changed else None, "final_delta": True,
             "answered": answered, "ruled": ruled, "fake_rulings": o.get("fake_rulings"), "kinds": set(kinds_of(spec["oneshot"])),
             "tests": {str(t["id"]) for t in tests}, "fake_cases": oneshot_fake.review_cases(spec, tests, ctx)}
 
@@ -432,10 +681,10 @@ def rules_text(rules: dict) -> str:
                  "the wrong result they give, so the builder can turn it into a failing test.\n")
     if rules.get("changed") is not None:
         spans = "; ".join(f"{p}: " + ", ".join(f"{a}-{b}" for a, b in r) for p, r in sorted(rules["changed"].items()))
-        said += (f"\nThe repairs are not converging: the last review found no fewer blocking findings than the one "
-                 f"before. This round reads what changed since `{rules['since']}` first. A P1 in an area no earlier "
-                 "refusal names must point at a line changed since then, or carry a `repro` that shows it on this "
-                 "HEAD; one with neither is P2, unless it is a P0. "
+        said += ("\n" + ("Repeated areas are not converging. " if rules.get("repeated") else "")
+                 + f"This round checks changes since `{rules['since']}`. A P1 in a new area must point at a changed "
+                 "line or give a concrete `repro` naming the changed file and demonstrating how its change "
+                 "broke the direct caller. Otherwise it is P2. P0 always blocks. "
                  f"The changed lines: {spans or 'none'}.\n")
     return said + oneshot_fake.case_rules_text(rules)
 
@@ -452,15 +701,69 @@ def refusals(reviews: list[dict]) -> list[dict]:
             for f in r["findings"] if f["severity"] != "P2" and not waits(f)]
 
 
-def earlier_text(reviews: list[dict]) -> str:
-    """The reviewer's memory: each earlier refusal, so a fixed one is checked, not found again in new words."""
+def _compact_earlier_refusals(past: list[dict]) -> tuple[list[dict], int]:
+    """Keep recent refusal rounds + one compact summary per recent older area; elide ancient churn."""
 
-    past = refusals(reviews)
+    if len(past) <= 1:
+        return past, 0
+    latest_round = max(f["round"] for f in past)
+    latest_by_area: dict[str, int] = {}
+    for f in past:
+        if area := area_of(f):
+            latest_by_area[area] = max(latest_by_area.get(area, 0), f["round"])
+    if len(past) <= 6:
+        compact: list[dict] = []
+        for f in past:
+            area = area_of(f)
+            if f["round"] == latest_round:
+                compact.append(f)
+                continue
+            reason = str(f.get("reason") or "")
+            limit = 160 if area and latest_by_area.get(area) != f["round"] else 240
+            compact.append(f if len(reason) <= limit else {**f, "reason": reason[:limit].rstrip() + "…"})
+        return compact, 0
+    # Long history: keep ALL findings from the last 3 refusal rounds + at most 1 newest finding for
+    # up to 8 distinct older areas not already present in the last 3 rounds.
+    recent_rounds = sorted({f["round"] for f in past})[-3:]
+    recent_set = set(recent_rounds)
+    recent_areas = {area_of(f) for f in past if f["round"] in recent_set and area_of(f)}
+    older_latest: list[dict] = []
+    seen_older: set[str] = set()
+    for f in reversed(past):
+        area = area_of(f)
+        if f["round"] in recent_set or not area or area in recent_areas or area in seen_older:
+            continue
+        seen_older.add(area)
+        reason = str(f.get("reason") or "")
+        older_latest.append(f if len(reason) <= 140 else {**f, "reason": reason[:140].rstrip() + "…"})
+        if len(older_latest) >= 8:
+            break
+    older_latest.reverse()
+    recent_kept: list[dict] = []
+    for f in past:
+        if f["round"] not in recent_set:
+            continue
+        if f["round"] == latest_round:
+            recent_kept.append(f)
+        else:
+            reason = str(f.get("reason") or "")
+            recent_kept.append(f if len(reason) <= 200 else {**f, "reason": reason[:200].rstrip() + "…"})
+    kept = [*older_latest, *recent_kept]
+    return kept, max(0, len(past) - len(kept))
+
+
+def earlier_text(reviews: list[dict]) -> str:
+    """The reviewer's memory: recent/active refusals, so a fixed one is checked, not found again in new words."""
+
+    past, omitted = _compact_earlier_refusals(refusals(reviews))
+    if not past:
+        return ""
+    omit_note = f"\n({omitted} older superseded/resolved refusal entries omitted to keep focus on active areas.)\n" if omitted else ""
     return (f"\nEarlier refusals of this build, oldest first; the builder has tried to fix each since:\n\n```json\n"
-            f"{json.dumps(past, ensure_ascii=False)}\n```\n\nCheck each against this HEAD first. Leave out one the "
+            f"{json.dumps(past, ensure_ascii=False)}\n```\n{omit_note}\nCheck each against this HEAD first. Leave out one the "
             "code now fixes; one that still holds, or that a fix moved elsewhere in the same mechanism, keeps that "
             "earlier finding's `area`, word for word; one listed without an `area` gets one of yours, the same "
-            "for every finding of its mechanism.\n") if past else ""
+            "for every finding of its mechanism.\n")
 
 
 def deferrable(spec: dict) -> dict[str, set[str]]:
@@ -491,7 +794,8 @@ def _shape_finding(f: dict, rules: dict | None) -> dict:
     item = {
         **{k: f[k] for k in ("location", "severity", "reason", "evidence")},
         **({"area": " ".join(str(f["area"]).split())} if area_of(f) else {}),
-        **({k: f[k] for k in ("breaks", "repro", "rebuttal", "fake", "design_conflict") if f.get(k)}),
+        **({k: f[k] for k in ("breaks", "repro", "rebuttal", "fake", "design_conflict",
+                              "blocking_basis", "recall_risk") if f.get(k)}),
     }
     if f.get("fake") and (rules or {}).get("seen"):
         item.update(file=f["file"], pinned=pinned(rules["seen"], f["file"], rules.get("contract") or ()))
@@ -541,6 +845,13 @@ def verdict_of(value, head: str, devices: dict[str, set[str]] | None = None, rul
     if not all(area_of(f) for f in blocking_all):                   # the owner's rulings match it by its area
         raise ValueError("P0·P1 발견마다 그것이 걸린 동작 방식의 이름 `area` 를 적는다")
     check_findings(blocking_all, rules)
+    if rules and rules.get("final_delta") and rules.get("changed") and serious:
+        findings = [({**f, "severity": "P2"} if f["severity"] == "P1" and not waits(f)
+                     and area_of(f) not in rules["known"] and not touched(f["location"], rules["changed"])
+                     and not any(path in (f.get("repro") or "") for path in rules["changed"]) else f) for f in findings]
+        serious = [f for f in findings if f["severity"] != "P2" and not waits(f)]
+        if not serious:
+            value = {**value, "verdict": "approve"}
     if value["verdict"] == "approve" and serious:
         raise ValueError("P0·P1 발견이 있는데 승인했다")
     if value["verdict"] == "refuse" and not serious:
@@ -548,7 +859,18 @@ def verdict_of(value, head: str, devices: dict[str, set[str]] | None = None, rul
     out_findings = [_shape_finding(f, rules) for f in findings]
     if rules and rules.get("seen") and rules.get("spec"):
         oneshot_fake.annotate_fakes(rules["spec"], rules["seen"], out_findings, rules.get("fake_cases"))
-    return {"verdict": value["verdict"], "head": head, "findings": out_findings}
+    result = {"verdict": value["verdict"], "head": head, "findings": out_findings}
+    if value["verdict"] == "approve" and (pending := (rules or {}).get("deferred_p1")):
+        proof = value.get("resolutions")
+        if not isinstance(proof, dict) or any(not isinstance(proof.get(k), str) or not proof[k].strip() for k in pending):
+            raise ValueError("보류된 P1마다 현재 HEAD의 해결 근거를 resolutions에 적으세요.")
+        result["resolutions"] = {k: proof[k].strip() for k in pending}
+    if (rules or {}).get("probe") and value["verdict"] == "approve":
+        probe = value.get("probe")
+        if not isinstance(probe, str) or not probe.strip():
+            raise ValueError("승인 전 검토한 반례와 소스 위치, 이를 막는 근거를 `probe`에 적으세요.")
+        result["probe"] = probe.strip()
+    return result
 
 
 def later_ok(f: dict, kinds) -> bool:
@@ -588,15 +910,32 @@ def held(f: dict, rules: dict) -> None:
         raise ValueError("`repro` 는 평범한 입력과 순서, 그 결과를 적은 비어 있지 않은 글이다")
     if area_of(f) in rules.get("repeated", ()) and not repro:
         raise ValueError(f"두 회차 넘게 거부된 영역 `{f['area']}` 의 발견은 `repro` 에 평범한 입력과 순서, 그 결과를 적는다")
-    if rules.get("changed") is not None and f["severity"] == "P1" and area_of(f) not in rules.get("known", ()) \
+    if not rules.get("final_delta") and rules.get("changed") is not None and f["severity"] == "P1" and area_of(f) not in rules.get("known", ()) \
             and not touched(f["location"], rules["changed"]) and not (breaks and repro):
         raise ValueError(f"수렴하지 않는 중이라, 처음 나온 영역의 P1 은 `{str(rules['since'])[:12]}` 뒤 바뀐 줄을 "
                          f"가리키거나, 이 HEAD 에서 재현하는 `repro` 를 적는다 — {f['location']} 는 바뀐 줄이 아니다")
 
 
+def _repair_full_gate(repo: str, store, head: str, why: str):
+    failure = store.get().get("last_gate_failure") or {}
+    if failure.get("head") != head or failure.get("category") not in ("code_defect", "safety_filter"):
+        failure = {"head": head, "ts": time.time(), "category": "code_defect"}
+    spec = oneshot_spec.saved(repo, oneshot={**oneshot_build.FULL_GATE_REPAIR,
+                                            "last_gate_failure": {**failure, "detail": why}})
+    return lambda: oneshot_build.send(repo, "build", build_turn(spec))
+
+
 def review(repo: str) -> None:
     def body(store, spec, tree):
         seen = oneshot_slice.reading(spec)
+        if (candidate := seen.get("review_head")) and oneshot_slice.verifying(spec):
+            from . import oneshot_measure
+            try:
+                plan = oneshot_measure.planned(tree, spec, candidate)
+            except (OSError, ValueError) as exc:
+                return lambda why=str(exc): rebuild(repo, store, why)
+            if oneshot_harness.measure_first_enabled(spec, plan):
+                return lambda: _verify_candidate(repo, store, candidate, candidate)
         skip = seen.get("review_head") or zero_diff_fix_skips_measure(spec, tree, seen.get("built_head") or "")
         why = "" if skip else pre_problem(spec, store.folder)
         if why or (not skip and oneshot_slice.verifying(spec) and not measured_text(seen, seen.get("built_head"))):
@@ -606,8 +945,27 @@ def review(repo: str) -> None:
             store.stop("measure", why or "리뷰하려면 이 빌드의 실측 통과 기록과 원샷 실행의 주인 승인이 필요하다",
                        pre_measure=bool(why))
             return None
+        head = seen.get("built_head") or ""
+        if _needs_full_gate(oneshot_slice.current(spec), head):
+            run = SimpleNamespace(halt=runtime.stopping, verify_head=head, gate_hide={})
+            try:
+                why = oneshot_build.verify_for_review(tree, run, spec)
+            except oneshot_build.SafetyResearchStarted:
+                return None
+            except oneshot_build.OwnerAction as exc:
+                store.stop("block", masked(str(exc), run.gate_hide))
+                return None
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                why = str(exc) or type(exc).__name__
+            if run.halt.is_set():
+                store.stop("restart", "전체 게이트 검사 중 서버가 종료됐습니다.", continue_review=head)
+                return None
+            if why:
+                return lambda: _repair_full_gate(repo, store, head, masked(why, run.gate_hide))
+            spec = oneshot_spec.saved(repo, oneshot={**oneshot_build._full_gate_evidence(spec, head),
+                                                     "run_cases": spec["oneshot"].get("run_cases")})
         found = verdict(store, spec, tree)
-        return None if found is None else lambda: decided(repo, store, spec, found)
+        return None if found is None else lambda: decided(repo, store, oneshot_spec.spec_of(repo), found)
 
     quick = oneshot_slice.reading(oneshot_spec.spec_of(repo)).get("review_head")
     holding(repo, "백엔드 리뷰", body, passed="review_head" if quick else "built_head")
@@ -714,14 +1072,99 @@ def _in_lane(sid: str, fn):
     return run
 
 
-def _verify_candidate(repo, store, candidate, head):
+def _verify_candidate(repo, store, candidate, head, probe="", *, defer=None):
     if then := oneshot_build.pending_fix(repo):
         return then
     if head != candidate:
         return rebuild(repo, store, "사전 리뷰 결과의 커밋이 바뀌었다")
     # Preliminary approval requests the server gate. It never enters the history of final approvals.
-    oneshot_spec.saved(repo, oneshot={"stage": "build", "working": "build", "attempts": 0, "fix": "verify"})
+    changes = {"stage": "build", "working": "build", "attempts": 0, "fix": "verify"}
+    o = store.get()
+    state = o.get("rrsi") or {}
+    history = state.get("history") or []
+    if defer:
+        # A provisional counterexample is not a rejected experiment. Persist it in the same write as verify.
+        pending = dict(state.get("deferred_p1") or {})
+        pending.update({f"{head}:{i}": defer["findings"][i] for i in blocking_indices(o, defer)})
+        state = {**state, "deferred_p1": pending}
+        changes.update(rrsi=state, later=later_of(o, defer))
+    if probe and history and history[-1]["head"] == head and history[-1]["verdict"] == "pending":
+        changes["rrsi"] = {**state, "history": [*history[:-1], {**history[-1], "probe": probe}]}
+    oneshot_spec.saved(repo, oneshot=changes)
     return lambda: oneshot_build.send(repo, "build", "", verify_head=head)
+
+
+_HARD_PROBE_KEYWORDS = (
+    "hardcod", "하드코딩", "reward", "리워드", "계약 테스트", "contract test",
+    "weaken", "약화", "mock", "stub", "가짜", "secret", "시크릿", "credential",
+    "계약", "contract", "fake", "hard-cod", "hard cod", "보상", "security", "보안", "권한", "permission",
+    "유출", "손실", "손상", "data loss", "corrupt", "crash", "크래시", "금지", "퇴출", "제외 규칙",
+    "excluded", "exclusion", "forbidden", "banned", "unauthorized", "unwired", "배선", "우회", "bypass",
+)
+
+
+def _hard_blocker(f: dict) -> bool:
+    if f.get("severity") != "P1" or f.get("fake") or f.get("design_conflict"):
+        return True
+    if str(f.get("blocking_basis") or "").casefold() in ("runtime", "integrity", "requirement"):
+        return True
+    text = " ".join(str(f.get(k) or "") for k in ("area", "reason", "evidence", "repro", "blocking_basis")).casefold()
+    return any(k in text for k in _HARD_PROBE_KEYWORDS)
+
+
+def _probe_pingpong_exhausted(o: dict, found: dict) -> str:
+    """Stop endless static P1 corner-case ping-pong on preliminary probes (`review_head` set)
+    after 2 prior refusals in the SAME `area` so the build advances to real full-gate + measurement
+    verification and final review. NEVER bypasses P0, `fake`, design conflicts, or hardcoding/contract issues."""
+
+    if not o.get("review_head") or found.get("verdict") != "refuse":
+        return ""
+    prev_reviews = o.get("reviews") or []
+    if prev_reviews and prev_reviews[-1].get("head") == found.get("head"):
+        return ""
+    serious = blocking(found, o)
+    if not serious:
+        return ""
+    prior_rounds: dict[str, set[int]] = {}
+    cutoff = _last_passed_measure_ts(o)
+    for i, rev in enumerate(reversed(prev_reviews)):
+        if rev.get("verdict") != "refuse" or float(rev.get("ts") or 0) < cutoff:
+            break
+        for f in blocking(rev, o):
+            if a := area_of(f):
+                prior_rounds.setdefault(a, set()).add(i)
+    capped_areas: list[str] = []
+    for f in serious:
+        if _hard_blocker(f):
+            return ""
+        area = area_of(f)
+        if not area or len(prior_rounds.get(area, ())) < 2:
+            return ""
+        if area not in capped_areas:
+            capped_areas.append(area)
+    return (
+        f"예비 리뷰 동일 영역({', '.join(capped_areas)}) 2회 초과 — 정적 핑퐁을 멈추고 "
+        "전체 게이트·실측 실행 결과로 최종 리뷰에서 판정"
+    )
+
+
+def _blockers(review, o):
+    return {anchor for f in blocking(review, o)
+            for anchor in (f.get("breaks") or [f.get("location", "").strip() or area_of(f)])}
+
+
+def _review_stalls(o, found):
+    prior = (o.get("reviews") or [{}])[-1]
+    if prior.get("verdict") != "refuse":
+        return {"stalled_cycles": o.get("stalled_cycles", 0)}
+    o = progress.with_previous(o, {"kind": "review", "failed_ids": _blockers(prior, o)})
+    # A refusal supplies negative evidence only. Omitting an earlier anchor never proves it passed.
+    return progress.record_outcome(o, kind="review", failed_ids=_blockers(found, o), binary_progress=False)
+
+
+def _first_repair(o, refused):
+    return (refused == 1 and not o.get("stalled_cycles") and not o.get("no_commit_stalls")
+            and not o.get("no_progress_turns"))
 
 
 def decided(repo: str, store, spec: dict, found: dict):
@@ -735,8 +1178,13 @@ def decided(repo: str, store, spec: dict, found: dict):
         return _in_lane(s["id"], then) if callable(then) else then
     o = spec["oneshot"]
     if o.get("review_head") and found["verdict"] == "approve":
-        return _verify_candidate(repo, store, o["review_head"], found["head"])
-    reviews = [*(o.get("reviews") or []), {**found, "ts": time.time()}]
+        return _verify_candidate(repo, store, o["review_head"], found["head"], found.get("probe", ""))
+    if found["verdict"] == "approve" and _needs_full_gate(s, found.get("head") or ""):
+        store.stop("review", "이 HEAD 의 전체 게이트를 확인한 뒤 다시 리뷰합니다.")
+        return None
+    reviews = [*(o.get("reviews") or []), {**found, "ts": time.time(), "is_probe": bool(o.get("review_head"))}]
+    if probe_cap_note := _probe_pingpong_exhausted(o, found):
+        return _verify_candidate(repo, store, o["review_head"], found["head"], probe_cap_note, defer=found)
     if then := oneshot_build.pending_fix(repo):
         oneshot_spec.saved(repo, oneshot={"reviews": reviews})
         return then
@@ -771,21 +1219,35 @@ def decided(repo: str, store, spec: dict, found: dict):
             })
         return None
     refused = int(o.get("refused") or 0) + 1
-    if conflicts := conflicted(o, found):   # a decision only the owner can make: no build turn, no round counted
+    if conflicts := conflicted(o, found):   # route technical deadlocks to the arbiter before interrupting the owner
+        from . import oneshot_arbiter
+        if oneshot_arbiter.eligible(o, conflicts):
+            oneshot_spec.saved(repo, oneshot={"stage": "conflict", "reviews": reviews, "refused": refused - 1,
+                                              "conflicts": conflicts, "attempts": 0, "working": "arbiter",
+                                              "later": later_of(o, found)})
+            return lambda: oneshot_arbiter.begin(repo) or True
         oneshot_spec.saved(repo, oneshot={"stage": "conflict", "reviews": reviews, "refused": refused - 1,
                                           "conflicts": conflicts, "attempts": 0, "working": None,
                                           "later": later_of(o, found)})
+        return None
+    from . import oneshot_convergence as convergence
+    counters = _review_stalls(o, found)
+    o = {**o, **counters}
+    if not _first_repair(o, refused) and convergence.exhausted(o):
+        store.put(reviews=reviews, refused=refused, later=later_of(o, found), **counters, fix="review", stage="build")
+        why = " / ".join(f"[{f['severity']}] {f['location']} {f['reason']}" for f in found["findings"][:5])
+        convergence.handoff_or_stop(repo, store, store.get(), kind="review", stage="build", why=why, stop="review")
         return None
     if refused >= cap():
         detail = f"백엔드 리뷰가 {refused}번 거부했다 — " + \
             " / ".join(f"[{f['severity']}] {f['location']} {f['reason']}" for f in found["findings"][:5])
         with oneshot._lock:   # one write: the stop names the HEAD it refused at the cap (`capped`), so a server
             # dying in between never leaves a refusal behind a `restart`, and a later cap change moves nothing
-            store.put(reviews=reviews, refused=refused, working=None, later=later_of(o, found), stopped={
+            store.put(reviews=reviews, refused=refused, **counters, working=None, later=later_of(o, found), stopped={
                 "reason": "review", "detail": detail, "state": store.get()[store.state], "capped": found["head"]})
         return None
     # `working` names the build before it is sent: a server that dies in between leaves it for `recover`.
-    return to_build(repo, o, reviews, found, refused=refused)
+    return to_build(repo, o, reviews, found, refused=refused, **counters)
 
 
 def to_build(repo: str, o: dict, reviews: list[dict], found: dict, **fields):
@@ -795,6 +1257,8 @@ def to_build(repo: str, o: dict, reviews: list[dict], found: dict, **fields):
     spec = oneshot_spec.saved(repo, oneshot={"stage": "build", "reviews": reviews, "attempts": 0, "working": "build",
                                              "fix": "review", "later": later_of(o, found), **fields})
     text = oneshot_answers.composed(fixing(spec, found), replacing(repo, spec["oneshot"], found))
+    # Only this first dispatch carries the exception. A retry gets a new composed prompt.
+    text.first_review_repair = _first_repair(o, fields.get("refused"))
 
     def repair():
         if oneshot_build.owner().upgrade_review(spec):
@@ -840,23 +1304,88 @@ def later_text(o: dict, kinds: list[str] | None = None) -> str:
             + "\n".join(f"- ({x['kind']}, `{x['location']}`) {x['what']} — {x['reason']}" for x in items) + "\n")
 
 
+def _file_of(location: str | None) -> str:
+    return str(location or "").split(":", 1)[0].strip()
+
+
+def _last_passed_measure_ts(o: dict) -> float:
+    from .oneshot_measure_episodes import failed_metrics
+    return max(
+        (float(m.get("ts") or 0) for m in (o.get("measures") or [])
+         if not m.get("manual") and m.get("status") in ("passed", "owner")
+         and not m.get("violations") and not failed_metrics(m)),
+        default=0.0,
+    )
+
+
+def _repeated_heuristic(o: dict, finding: dict) -> bool:
+    """Escalate a repeated speculative restriction for a decision, never silently approve it."""
+    def speculative(f):
+        basis = str(f.get("blocking_basis") or "").casefold()
+        if _hard_blocker(f):
+            return False
+        text = f"{basis} {f.get('area')} {f.get('reason')}".casefold()
+        return any(k in text for k in ("heuristic", "hypothetical", "speculative", "punctuation",
+                                       "휴리스틱", "가상 반례", "구두점", "이론적"))
+
+    if o.get("review_head") or not speculative(finding) or not measured(o, o.get("built_head")):
+        return False
+    path = _file_of(finding.get("location"))
+    for review in reversed(o.get("reviews") or []):
+        if review.get("verdict") != "refuse":
+            break
+        for prev in blocking(review, o):
+            if speculative(prev) and (area_of(prev) == area_of(finding)
+                                      or path and _file_of(prev.get("location")) == path):
+                return True
+    return False
+
+
 def conflicted(o: dict, found: dict) -> list[dict]:
-    """The areas of this refusal only the owner can settle: one refused again after the build replaced its
-    mechanism once, or one the builder answered in two rounds with a requirement a change would break. An
-    area the owner ruled on is never asked again."""
+    """The areas of this refusal needing arbitration or an owner decision: one refused again after the build
+    replaced its mechanism once, one the builder answered in two rounds with a requirement a change would break,
+    one still refused repeatedly after a prior ruling (oscillation), or a single hotspot file refused across
+    4+ prior rounds in the current post-measurement cycle under rotating area labels."""
 
     replaced, answers, rulings = set(o.get("replaced") or []), o.get("answers") or [], o.get("rulings") or {}
+    reviews = o.get("reviews") or []
+    past = refusals(reviews)
+    cutoff = _last_passed_measure_ts(o)
+    cycle_rounds = {
+        n for n, r in enumerate(reviews, 1)
+        if r.get("verdict") == "refuse" and (cutoff <= 0 or float(r.get("ts") or 0) >= cutoff)
+    }
     out: list[dict] = []
     unresolved = blocking(found, o)
+    can_escalate_heuristic = not any(_hard_blocker(f) for f in unresolved)
     for f in unresolved:
         a = area_of(f)
-        if not a or a in rulings or any(c["key"] == a for c in out):
+        if not a or any(c["key"] == a for c in out):
             continue
-        rounds = {x["round"] for x in answers if area_of(x) == a and x.get("breaks")}
-        why = "replaced" if a in replaced else "answered" if len(rounds) >= 2 else ""
+        why = ""
+        if a in rulings:
+            ruling = rulings[a]
+            if ruling.get("keep") == "build":
+                continue
+            since = int(ruling.get("round") or 0)
+            after_rounds = {x["round"] for x in past if area_of(x) == a and x["round"] > since}
+            if len(after_rounds) >= 1:  # this refusal is the 2nd refusal after the ruling -> stalled/recurred
+                why = "replaced" if ruling.get("by") == "arbiter" else "stalled"
+            else:
+                continue
+        else:
+            rounds = {x["round"] for x in answers if area_of(x) == a and x.get("breaks")}
+            loc_file = _file_of(f.get("location"))
+            file_rounds = {
+                x["round"] for x in past
+                if x["round"] in cycle_rounds and loc_file and _file_of(x.get("location")) == loc_file
+            }
+            why = ("replaced" if a in replaced else "answered" if len(rounds) >= 2
+                   else "stalled" if len(file_rounds) >= 4 or (can_escalate_heuristic and _repeated_heuristic(o, f)) else "")
         if why:
             out.append({"key": a, "area": f["area"], "why": why,
-                        "findings": [{k: g[k] for k in ("location", "severity", "reason", "evidence", "breaks") if k in g}
+                        "findings": [{k: g[k] for k in ("location", "severity", "reason", "evidence", "breaks",
+                                                        "blocking_basis", "recall_risk") if k in g}
                                      for g in unresolved if area_of(g) == a],
                         "answers": [x for x in answers if area_of(x) == a][-3:]})
     return out
@@ -877,8 +1406,8 @@ def verdict(store, spec: dict, tree: Path) -> dict | None:
 
     try:
         with seen_at(spec, store) as seen:   # the reviewer reads its own checkout of the approved HEAD
-            head, how, added = frozen(spec, seen)
-            rules = ruled(spec, tree, head)
+            rules = ruled(spec, tree, head_of(spec))
+            head, how, added = frozen(spec, seen, rules)
             found = oneshot.turned(store, "review", oneshot.prompt("review", shape(spec["oneshot"])),
                                    review_text(spec, head, how, rules), "oneshot-review",
                                    lambda value: verdict_of(value, head, deferrable(spec),
@@ -902,11 +1431,22 @@ def rebuild(repo: str, store, why: str, build: str = "build") -> None:
 
 
 def fixing(spec: dict, found: dict) -> str:
+    from . import oneshot_pins
     o = spec["oneshot"]
     # Those waiting for a device or a later build, and those the owner ruled for the builder, ask nothing now.
     serious = blocking(found, o)
+    unlocked = sorted(oneshot_pins.review_cited_unit_tests(o, active_only=True))
+    unit_note = (
+        "The blocking review cites non-planned unit test file(s) relying on the defective behavior; "
+        "you may update only those file(s) to match the fixed contract without deleting them "
+        "(all planned contract tests remain frozen): " + ", ".join(f"`{p}`" for p in unlocked) + ". "
+    ) if unlocked else ""
     return (f"An independent read-only review refused HEAD `{found['head']}`. Fix every finding below "
-            "where it points, without changing the pinned contract tests. A finding you disagree with gets an "
+            "where it points, without changing the pinned contract tests. " + unit_note
+            + "Reproduce the counterexample first. "
+            "Exercise the real changed path with different inputs after the fix. Keep a small general regression "
+            "for a logic error. Never encode the example, required answer, or target score in production. "
+            "A finding you disagree with gets an "
             "entry in your `oneshot-answers` block instead of a change, naming the test you commit to pin the "
             "behaviour you defend. Either way this turn ends on a new commit: a HEAD the review already refused "
             "is never read again.\n\n```json\n"
@@ -925,8 +1465,18 @@ def recurring(reviews: list[dict], found: dict, serious: list[dict], replaced=()
         return ""
     rounds = {a: 1 + len({f["round"] for f in past if area_of(f) == a}) for a in areas}
     stuck = sorted(a for a, n in rounds.items() if n >= STUCK and a not in set(replaced))
-    said = (f"Earlier refusals in the same areas, which earlier fixes did not end:\n\n```json\n"
-            f"{json.dumps(past, ensure_ascii=False, indent=2)}\n```\n\n")
+    def identity(f):
+        return area_of(f), f.get("location"), f.get("severity"), f.get("reason")
+
+    # Count the original rounds above, but print an identical finding only once.
+    seen = {identity(f) for f in serious}
+    unique = []
+    for f in reversed(past):
+        if identity(f) not in seen:
+            unique.append(f)
+            seen.add(identity(f))
+    said = ("Earlier refusals in the same areas (duplicates omitted):\n\n```json\n"
+            f"{json.dumps(unique[::-1], ensure_ascii=False, separators=(',', ':'))}\n```\n\n")
     if stuck:
         said += ("The review has refused " + ", ".join(f"`{a}` {rounds[a]} times" for a in stuck) + ": each fix of one "
                  "case has led to the next. Do not add one more special case. Read that area's findings together, "
@@ -1014,8 +1564,19 @@ def limits(spec: dict) -> dict:
                        "critiques": oneshot_critique.MAX_ROUNDS}}
 
 
+def _rrsi_telemetry_view(spec: dict) -> dict:
+    from . import oneshot_rrsi
+    active = oneshot_slice.current(spec)
+    reading = oneshot_slice.view(spec, active["id"]) if active else spec["oneshot"]
+    return {
+        "rrsi_telemetry": oneshot_rrsi.telemetry(reading),
+        "last_defect_brief": reading.get("last_defect_brief"),
+    }
+
+
 oneshot_spec.VIEWS.append(limits)
 oneshot_spec.VIEWS.append(lambda spec: {"fake_review": oneshot_fake.view_of(spec)})
+oneshot_spec.VIEWS.append(_rrsi_telemetry_view)
 
 
 class Rulings(BaseModel):
@@ -1032,6 +1593,14 @@ def rule(repo: str, body: Rulings) -> dict:
 
     with oneshot_spec.lane_of(oneshot_spec.raw(repo)):
         return _rule(repo, body)
+
+
+@router.post("/api/oneshot/spec/{repo}/conflict/arbitrate")
+def rearbitrate(repo: str) -> dict:
+    """Re-run the autonomous RRSI-aware conflict arbiter on an idle conflict board without manual side-picking."""
+    from . import oneshot_arbiter
+    with oneshot_spec.lane_of(oneshot_spec.raw(repo)):
+        return oneshot_arbiter.retry(repo)
 
 
 def _rule(repo: str, body: Rulings) -> dict:
@@ -1052,7 +1621,7 @@ def _rule(repo: str, body: Rulings) -> dict:
                 raise HTTPException(400, f"`{c['area']}` 를 직접 정하려면 어떻게 할지 적는다")
             if len(note) > MAX_NOTE:
                 raise HTTPException(400, f"`{c['area']}` 의 글은 {MAX_NOTE}자까지다")
-            rulings[c["key"]] = {"area": c["area"], "keep": keep, "note": note, "round": len(reviews)}
+            rulings[c["key"]] = {"area": c["area"], "keep": keep, "note": note, "round": len(reviews), "by": "owner"}
         # One write: the rulings, the cleared board and the next stage, so no stop in between leaves an empty board.
         o, last = {**o, "rulings": rulings}, reviews[-1]
         left = blocking(last, o)
