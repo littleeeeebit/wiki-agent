@@ -254,7 +254,8 @@ def test_a_spec_switch_gives_no_route_to_a_finished_task_that_had_none(world, lo
     assert handoff.author_of(specs.load("budget", oneshot.BRANCH)) == {}   # the owner still decides
 
 
-def test_handoff_uses_the_new_test_contract_and_leaves_superseded_research_in_history(world):
+@pytest.mark.usefixtures("world")
+def test_handoff_uses_the_new_test_contract_and_leaves_superseded_research_in_history():
     stopped(stage="tests")
     oneshot_spec.saved("budget", requirements=[{"id": "R1", "text": "new requirement", "postconditions": ["ok"]}],
                        done=["gate", "R1: stale requirement"], oneshot={

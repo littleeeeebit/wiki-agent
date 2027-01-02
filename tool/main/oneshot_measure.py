@@ -369,7 +369,7 @@ def _measure_request(plan: dict, sequence: list[dict], repo: str, head: str, tre
                              cpu=cpu, keys=keys, cpu_probe=probe)
 
 
-def speculative_score(spec, plan, root, parent):
+def speculative_score(spec, plan, root, parent, *, criteria_plan=None):
     """Run a private automatic episode set. It carries no approval, publication or release authority."""
     repo, o, tree = spec["repo"], spec["oneshot"], Path(spec["worktree"])
     candidate = o["built_head"]
@@ -385,7 +385,10 @@ def speculative_score(spec, plan, root, parent):
     data = root / "data" if "app" in plan else None
     live = {}
     req = _measure_request(plan, plan["episodes"], repo, candidate, tree, env, o, "auto", data, live=live)
-    record = {"head": candidate, "mode": "auto", **_measurement_criteria(spec, plan, "auto", env)}
+    record = {"head": candidate, "mode": "auto"}
+    # Probes run fewer episodes but keep the full cohort. Legacy runs compare identical observed obligations.
+    if not o.get("measures") or o["measures"][-1].get("criteria_contract"):
+        record.update(_measurement_criteria(spec, criteria_plan or plan, "auto", env))
     disk = oneshot_runtime.disk_watch(repo, tree, [root], on_trip=lambda *_: halt.flag())
     disk.start()
     try:
@@ -1076,13 +1079,17 @@ def fixing(spec: dict) -> str:
 
 # -- What the owner does ----------------------------------------------------------------------------------
 
-def at_measure(repo: str) -> dict:
-    """The spec while the run is at the measurement with no worker running; otherwise 409."""
-
-    o = (spec := oneshot_spec.spec_of(repo))["oneshot"]
+def _require_idle_measure(o: dict) -> None:
     oneshot_spec.supported(o)
     if o.get("stage") != "measure" or o.get("working"):
         raise HTTPException(409, f"지금 할 수 없다 — {o.get('stage')}{' 진행 중' if o.get('working') else ''}")
+
+
+def at_measure(repo: str) -> dict:
+    """The spec while the run is at the measurement with no worker running; otherwise 409."""
+
+    spec = oneshot_spec.spec_of(repo)
+    _require_idle_measure(spec["oneshot"])
     return spec
 
 
@@ -1199,18 +1206,18 @@ def ai_evaluation(repo: str, body: AiEvaluation) -> dict:
 def editable_input(repo, iid, body, *, giving=False):
     spec = oneshot_spec.spec_of(repo)
     o = spec["oneshot"]
-    if (giving and body.kind == "secret") or (
+    current = (giving and body.kind == "secret") or (
         body.kind == "text" and o.get("stage") == "build" and o.get("stopped")
         and not o.get("working") and not o.get("inflight")
-    ):
+    )
+    if current:
         oneshot_spec.supported(o)
-        try:
-            head, plan = input_plan(spec)
-        except (OSError, ValueError, KeyError) as exc:
-            raise HTTPException(409, f"실측 계획을 확인할 수 없다 — {exc}") from None
     else:
-        spec, plan, _ = measuring(repo)
-        head = spec["oneshot"]["built_head"]
+        _require_idle_measure(o)
+    try:
+        head, plan = input_plan(spec, built_only=not current)
+    except (OSError, ValueError, KeyError) as exc:
+        raise HTTPException(409, f"실측 계획을 확인할 수 없다 — {exc}") from None
     x = shown_input(head, plan, iid, body)
     if o.get("stage") == "build" and x.get("resolve"):
         raise HTTPException(409, "서버가 확인하는 입력입니다.")

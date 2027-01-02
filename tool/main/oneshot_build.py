@@ -535,18 +535,22 @@ def scoped_turn(stage: str, o: dict, text: str, spec: dict | None = None, *,
     # A gate retry may start a fresh chat with only the refusal.
     if stage == "build" and (failure := triage.smoke_guidance(o)) and failure not in text:
         text += failure
+    notes = ""
     if (guidance := oneshot.METHOD_GUIDANCE.get(stage)) and guidance not in text:
-        text = guidance + "\n\n" + text
+        if turn is not None and stage in ("tests", "build"):
+            notes = "\n\n" + guidance
+        else:
+            text = guidance + "\n\n" + text
     if stage == "build-front" and SCREEN_SCOPE not in text:
         text = SCREEN_SCOPE + (MOCK_SCOPE if (o.get("front") or {}).get("ui_improve") else "") + text
     if stage == "pr" and spec and not spec.get("writing") and oneshot_spec.PIPELINE:
         text += oneshot_spec.PIPELINE.sync(spec)
     text = _with_slice_omm(stage, o, exclusions.prompt(o) + text, spec, slice_obj, chat=chat, already_has_omm=already_has_omm)
     if stage in ("tests", "build") and slice_obj:
-        notes = oneshot_slice.plan_context(spec, slice_obj)
-        if turn is None:
-            return text + notes
-        turn.plan_notes = notes
+        notes += oneshot_slice.plan_context(spec, slice_obj)
+    if turn is None:
+        return text + notes
+    turn.plan_notes = notes
     return text
 
 
@@ -804,7 +808,8 @@ def _speculate(turn, prompt):
             if not package or not judged(tree, run, trial, [package], review_env(tree, trial, plan, consumer=False),
                                          review=True, expect=candidate)["ok"]:
                 return None, "Could not package the candidate"
-        return measure.speculative_score(trial, plan, tree.with_name(tree.name + "-probe"), turn.halt)
+        return measure.speculative_score(trial, plan, tree.with_name(tree.name + "-probe"), turn.halt,
+                                         criteria_plan=criteria_plan)
 
     def cancelled():
         latest = store.get()
@@ -823,6 +828,7 @@ def _speculate(turn, prompt):
         measure.require_inputs(spec, plan)
         secrets = measure.reads(spec, plan)
         since = measure.changes(turn.repo, secrets)
+        criteria_plan = plan
         plan = {**plan, "episodes": episodes}
         _, frozen, allowed = _repair_scope(spec)
         frozen.update(allowed)

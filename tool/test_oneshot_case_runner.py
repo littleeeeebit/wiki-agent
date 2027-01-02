@@ -86,7 +86,7 @@ def pinning(tmp_path, monkeypatch):
     monkeypatch.setattr(build.oneshot_spec, "store", lambda _: SimpleNamespace(folder=tmp_path / "run"))
     monkeypatch.setattr(build.measure_plan, "gate_adapter_env", lambda _: {})
     monkeypatch.setattr(build.oneshot_needs, "hidden", lambda *_: {})
-    monkeypatch.setattr(build, "_tests_gate_env", lambda *_: os.environ)
+    monkeypatch.setattr(build, "_tests_gate_env", lambda path, spec, *, full=False: os.environ)
     prior = {"id": "S1", "status": "merged", "runner": FULL, "review_runner": "", "gate": "full"}
     active = {"id": "S2", "status": "active", "tests": ["T2"]}
     state = {"active_slice": "S2", "slices": [prior, active], "stage": "tests",

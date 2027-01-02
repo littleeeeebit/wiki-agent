@@ -328,7 +328,8 @@ def test_parallel_worktree_cleanup_on_exception_or_cancellation(repo, tmp_path, 
 
 
 @pytest.mark.parametrize("desktop", [False, True])
-def test_stalled_turn_runs_two_patches_and_fast_forwards_only_the_measured_winner(repo, tmp_path, monkeypatch, desktop):
+@pytest.mark.parametrize("declared", [False, True])
+def test_stalled_turn_runs_two_patches_and_fast_forwards_only_the_measured_winner(repo, tmp_path, monkeypatch, desktop, declared):
     base = git(repo, "rev-parse", "HEAD")
     write(repo, "retained.txt", "independent change")
     git(repo, "add", "-A")
@@ -337,11 +338,14 @@ def test_stalled_turn_runs_two_patches_and_fast_forwards_only_the_measured_winne
     o = {"stage": "measure", "working": "build", "fix": "measure", "built_head": current, "branch": "slice",
          "models": {"build": {"model": "opus"}}, "stalled_cycles": 1, "inflight": {"turn": "turn"},
          "measures": [record(base, 1, ["x"]), record(current, 2, ["x"])], "review_runner": "quick"}
-    o["best_measured"] = rrsi.measured_score(o["measures"][0])
     spec = {"repo": "test", "worktree": str(repo), "oneshot": o}
     plan = {"inputs": [], "metrics": [{"id": m} for m in ("x", "y", "z")],
             "episodes": [{"id": "prior", "metrics": ["x"], "tier": "replay"},
                          {"id": "failed", "metrics": ["y"]}, {"id": "unrelated", "metrics": ["z"]}]}
+    if declared:
+        for prior in o["measures"]:
+            prior.update(measure._measurement_criteria(spec, plan, "auto", {}))
+    o["best_measured"] = rrsi.measured_score(o["measures"][0])
     store = memory(tmp_path, o)
     monkeypatch.setattr(records, "store", lambda _: store)
     monkeypatch.setattr(records, "spec_of", lambda _: spec)
@@ -389,6 +393,8 @@ def test_stalled_turn_runs_two_patches_and_fast_forwards_only_the_measured_winne
 
     def episodes(repo, plan, o, tree, raw, env, halt, hide, mode, record, *, live, **kwargs):
         assert [e["id"] for e in plan["episodes"]] == ["prior", "failed"]
+        if declared:
+            assert record["criteria_ids"] == ["x", "y", "z"]
         assert o["built_head"] == gates[tree.name] and not live and mode == "auto"
         if desktop:
             assert packages[tree.name] == o["built_head"]

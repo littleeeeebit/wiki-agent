@@ -696,7 +696,11 @@ def person(spec: dict, run, history: list[dict], reason: str):
     spec = specs.update(spec["repo"], spec["id"], escalations=history) or spec
     if loop.LOOPING.fullmatch(spec["state"]):
         loop.asked(spec["repo"], spec["id"], reason)
-    return ended(spec, run, reason)
+    result = ended(spec, run, reason)
+    if spec.get("oneshot") and (history[-1].get("answer") or {}).get("proposed") == "spec-update":
+        from . import oneshot_proposal_edit
+        oneshot_proposal_edit.schedule(spec["repo"], history[-1]["ts"])
+    return result
 
 
 def guidance(value) -> None:
@@ -810,10 +814,7 @@ def applied(repo: Path, path: Path, run, spec: dict, past: list[dict], entry: di
             scoped(value, lambda one: oneshot_stuck.word(spec, one))
             if handled := _proposal(repo, path, run, spec, past, entry, value, oneshot_stuck, specs):
                 return handled[0]
-            result = person(spec, run, held, f"상위 모델이 원샷 설계를 바꾸자고 답했다 ({name}) — 사람이 정한다")
-            from . import oneshot_proposal_edit
-            oneshot_proposal_edit.schedule(spec["repo"], entry["ts"])
-            return result
+            return person(spec, run, held, f"상위 모델이 원샷 설계를 바꾸자고 답했다 ({name}) — 사람이 정한다")
         elif name == "spec-update":
             # A Stop sets the halt, then waits on `run.saving`: one before this check owns the result, one after
             # it answers once the revision, validation included, is saved, and no follow-up starts.

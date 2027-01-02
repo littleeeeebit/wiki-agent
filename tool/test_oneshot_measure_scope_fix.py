@@ -121,9 +121,9 @@ def _setup_rescued_portal_repo(ns, *, merge_s5_s6: bool = False):
         {"id": "X1", "target": "CloudflareRelay", "does": "free relay", "depends_on": ["R1"]},
         {"id": "X2", "target": "PublicLibraryDirectory", "does": "public directory", "depends_on": ["R2"]},
         {"id": "X3", "target": "UserLlmCompletionApi", "does": "LLM api", "depends_on": ["R1", "R4"],
-         "needs": [{"kind": "secret", "env": "USER_LLM_API_KEY", "what": "LLM"}]},
+         "needs": [{"id": "N1", "kind": "secret", "env": "USER_LLM_API_KEY", "what": "LLM"}]},
         {"id": "X4", "target": "OpenAiEmbeddingApi", "does": "embedding", "depends_on": ["R21"],
-         "needs": [{"kind": "secret", "env": "OPENAI_API_KEY", "what": "OpenAI"}]},
+         "needs": [{"id": "N2", "kind": "secret", "env": "OPENAI_API_KEY", "what": "OpenAI"}]},
         {"id": "X5", "target": "MunicipalLibraryWebPortal", "does": "member portal", "depends_on": ["R11"]},
         {"id": "X6", "target": "LanPeerSyncChannel", "does": "local HTTP", "depends_on": ["R8"]},
     ]

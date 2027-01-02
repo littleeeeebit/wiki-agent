@@ -20,7 +20,7 @@ inside the worktree if permitted. Respect protected paths and report any limit.
 
 Keep loading or live progress visible while a slow call runs. Never
 turn a latency SLA into a short request timeout with `AbortSignal.timeout`,
-`fetch`, IPC, Tauri or an Android `ViewModel` unless the owner explicitly
+`fetch`, IPC, Tauri or a `ViewModel` unless the owner explicitly
 requires a cutoff. For latest-wins input, cancel the previous
 `AbortController` or coroutine `Job` when a new request supersedes it.
 Record full `elapsed_ms` on completion and check sequence and freshness

@@ -111,6 +111,7 @@ def test_owner_notes_follow_the_active_slice_and_run(tmp_path, monkeypatch):
     case = dict(repo="budget", requirements=REQS, oneshot=state)
     turn = SimpleNamespace()
     shared = oneshot_build.scoped_turn("tests", state, "test", case, turn=turn)
+    assert (shared + turn.plan_notes).count(oneshot.METHOD_GUIDANCE["tests"]) == 1
     assert "walking-note" not in shared and turn.plan_notes.count("walking-note") == 1
     assert "month-note" not in turn.plan_notes and str(tmp_path) not in turn.plan_notes
     state["active_slice"] = "S2"

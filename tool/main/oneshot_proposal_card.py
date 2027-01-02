@@ -177,6 +177,8 @@ def hold(spec, history, *, blocked=""):
     with oneshot._lock:
         current = oneshot_spec.spec_of(repo)
         card = build_card(current, entry, blocked)
+        if not blocked and any(len(opt["instruction"]) > stuck.MAX_PROPOSAL for opt in card["options"]):
+            return False  # The held proposal needs the editor before the owner can apply it.
         records = list(current.get("escalations") or [])
         if not any(x.get("ts") == entry["ts"] for x in records):
             records.append({**entry, "slice": o.get("active_slice") or ""})

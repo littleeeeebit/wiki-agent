@@ -670,6 +670,7 @@ def test_reflection_is_optional_and_scored_only_against_observed_results():
     assert all(item[k] == v for k, v in fields.items())
     assert item["scoreboard"] == {"verified": ["b"], "failed": ["c"], "unobserved": ["missing"], "regressed": ["a"]}
     assert item["delta_tokens_rel"] == 0.5 and not item["cost_bloated"]
+    assert not item["progress"]  # The gain on b does not compensate for losing a.
     trial(o, "valid", text='```done-report\n[{"item":"check","pass":true,"transfer":3}]\n```')
     assert o["rrsi"]["history"][-1]["verdict"] == "accepted"
     assert "transfer" not in o["rrsi"]["history"][-1]

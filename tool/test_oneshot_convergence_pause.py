@@ -373,6 +373,7 @@ def test_turn_closing_flushes_in_turn_excluded_seconds_into_slice_paused_s(state
     for stopped in (False, True):
         turn = object.__new__(build.Turn)
         turn.repo, turn.lane, turn.token, turn.sender = "sample", "", "me", -1
+        turn.halt = threading.Event()
         turn.stage, turn.checked, turn.events, turn.ended = "tests", True, [], threading.Event()
         turn._settled, turn.started_at, turn.verify_head = True, ticks.now, "head"
         store.put(inflight={"turn": turn.token}, working="tests", **clock.reset_budget())

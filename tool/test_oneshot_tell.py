@@ -1043,7 +1043,8 @@ def test_a_measurement_the_owner_spoke_into_hands_on_only_once_the_tree_is_let_g
         assert handoff() is True and started == ["retell"]
 
 
-def test_only_delivered_feedback_advances_the_current_experiment(world):
+@pytest.mark.usefixtures("world")
+def test_only_delivered_feedback_advances_the_current_experiment():
     from main import oneshot_rrsi
     at("build", working="build")
     flight = {"experiment": oneshot_rrsi.plan(o(), "build", "base", 3), "turn": "turn"}

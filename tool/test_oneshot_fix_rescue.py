@@ -1670,8 +1670,8 @@ def test_stale_slice_base_with_2nd_parent_design_merge_and_committed_deletion_pa
     assert f"cwd={s2_tree}" in bad and "exit=1" in bad and "stderr=" in bad
 
 
-def _inherited_pin_proposal(sliced, monkeypatch):
-    tree, name = sliced.tree, "tests/test_inherited.py"
+def _inherited_pin_proposal(checkout, monkeypatch):
+    tree, name = checkout.tree, "tests/test_inherited.py"
     write(tree, name, "def test_original(): assert retired()\n")
     base = commit(tree, "Original contract")
     write(tree, "docs/design/backend.md", "Revised requirement\n")

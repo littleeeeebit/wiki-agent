@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from main import oneshot, oneshot_build, oneshot_defect_triage, oneshot_spec, oneshot_tell
-from test_oneshot_review import answers, o, reviewed, world  # noqa: F401
+from test_oneshot_review import answers, no_machine_settings, o, reviewed, world  # noqa: F401
 
 
 VALID_BRIEF = {

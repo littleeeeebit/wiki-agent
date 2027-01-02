@@ -5,7 +5,7 @@ from unittest.mock import patch
 import pytest
 
 from main import loop, oneshot, oneshot_arbiter, oneshot_review, oneshot_rrsi, oneshot_spec
-from test_oneshot_review import P1, answers, o, reviewed, verdict, world  # noqa: F401
+from test_oneshot_review import P1, answers, no_machine_settings, o, reviewed, verdict, world  # noqa: F401
 
 
 def _arbiter_block(payload: dict) -> str:
