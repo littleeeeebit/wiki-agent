@@ -10,7 +10,7 @@ from pathlib import Path
 from agent import deepseek
 from common import errorlog
 
-from . import channels, work
+from . import channels, ui_patches, work
 
 IDLE_TTL = 600.0
 MAX_SESSIONS = 4
@@ -114,12 +114,10 @@ def prompt(slot, text, warm):
 
 def release(key, slot, screens, ok, reply="", text=""):
     if ok and "```ui-patch" in reply:
-        from . import ui_mockups
-
         # Only omit a document if applying the same patches reproduces its exact contents.
         sources = dict(CURRENT.findall(text))
         try:
-            patched = ui_mockups.mockup_blocks(reply, list(sources), sources, partial=True)
+            patched = ui_patches.mockup_blocks(reply, list(sources), sources, partial=True)
         except ValueError:
             screens = {}
         else:

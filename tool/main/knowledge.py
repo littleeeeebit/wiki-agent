@@ -2217,7 +2217,7 @@ def drafted(run: Run | None, generate, web: list[str] | None = None):
                                       elapsed_ms=round((time.monotonic() - started) * 1000),
                                       tokens=spent.get("tokens"), cost_usd=spent.get("cost_usd"),
                                       retry_of=before[-1] if before else None, outcome=outcome,
-                                      host_searches=searches)
+                                      host_searches=searches, **tracing.turn_fields(spent))
                 before.append(record["call_id"])
                 run.called(record)
 

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import difflib
+import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,6 +68,52 @@ def merged(events, clock=time.monotonic):
 def output_of(kind: str, meta: dict) -> str | None:
     """The command whose streamed output this event is, if it is one."""
     return meta.get("item_id") if kind == "tool" and meta.get("tool") == "commandExecution" else None
+
+
+_VERIFY = re.compile(r"\b(?:pytest|unittest|ruff|mypy|tsc|vitest|jest|lint\.py|debt\.py|"
+                     r"(?:npm|pnpm|yarn|cargo|go) (?:run )?(?:test|check|lint)|git diff --check)\b", re.I)
+
+
+def check_result(command, code):
+    """Private comparison event. Only a successful check can make a later check redundant."""
+    key = ""
+    if isinstance(command, str) and _VERIFY.search(command):
+        key = hashlib.sha256(command.strip().encode("utf-8")).hexdigest()
+    pytest = bool(key and re.search(r"(?:^|\s-m\s+|[;&|]\s*)pytest(?:\.exe)?(?:\s|$)", command, re.I))
+    return Event("tool", "", {"tool": "tool_result", "check": key, "passed": type(code) is int and code == 0,
+                              "pytest": pytest})
+
+
+@dataclass
+class TurnMetrics:
+    """Count command starts only. Streamed output and command text never enter a call record."""
+
+    seen: set[int] = field(default_factory=set)
+    checks: int = 0
+    repeats: int = 0
+    calls: int = 0
+
+    def observe(self, event: Event) -> None:
+        tool = event.meta.get("tool")
+        if (event.kind != "tool" or "item_id" in event.meta or "task_id" in event.meta or event.meta.get("error")
+                or tool in ("busy", "background", "tool_result", "astra_guard", "tool_progress")):
+            return
+        self.calls += 1
+        if event.meta.get("diff") or tool in ("Edit", "Write", "MultiEdit", "edit", "delete", "move"):
+            self.seen.clear()
+        elif tool in ("Bash", "commandExecution", "command_execution", "execute", "repo_command"):
+            command = event.text.split(" · $ ", 1)[-1].strip()
+            if _VERIFY.search(command):
+                key = hash(command)
+                self.checks += 1
+                self.repeats += key in self.seen
+                self.seen.add(key)
+
+    def fields(self, chat) -> dict:
+        return {"model_profile_id": chat.overlay_id, "reasoning_tier": chat.reasoning_tier,
+                "subagent_leaf": chat.subagent_leaf, "tool_calls": self.calls,
+                "redundant_verify_ratio": self.repeats / self.checks if self.checks else 0.0,
+                "false_done_flag": False, "out_of_scope_churn": None if chat.write else 0}
 
 
 def _claude_hook(ev: dict) -> tuple[str, str]:

@@ -293,9 +293,11 @@ def test_recover_stalls_resets_budget_on_progress_and_stops_on_zero_progress_or_
     assert out3[-1].kind == "error" and out3[-1].meta["stall_recovery_exhausted"]
 
 
-def test_chat_session_agy_recovers_from_stall_with_diagnostic_and_fresh_fallback(tmp_path, monkeypatch):
+@pytest.mark.parametrize("missing_evidence", [False, True])
+def test_chat_session_agy_recovers_from_stall_with_diagnostic_and_fresh_fallback(tmp_path, monkeypatch, missing_evidence):
     repo = _git_repo(tmp_path / "repo")
     calls = []
+    verified = "1. Fixed deadlock in worker.py. Targeted test passed."
 
     class FakeSession:
         def __init__(self, sid):
@@ -314,7 +316,11 @@ def test_chat_session_agy_recovers_from_stall_with_diagnostic_and_fresh_fallback
                 on_update({"sessionUpdate": "tool_call", "title": "cargo test", "kind": "command"})
                 raise PromptTimeout("Gemini ACP session/prompt에서 600초 동안 응답이 없었습니다",
                                     detail="Last task log (task-166.log):\ntest deadlock has been running for over 60 seconds")
-            on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Fixed deadlock"}})
+            reply = "Fixed deadlock"
+            if not missing_evidence or len(calls) == 3:
+                on_update({"sessionUpdate": "tool_call", "title": "Edit worker.py", "kind": "edit"})
+                reply = verified
+            on_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
             return {"stopReason": "end_turn", "usage": {"inputTokens": 20, "outputTokens": 10}}
 
         def cancel(self):
@@ -337,8 +343,9 @@ def test_chat_session_agy_recovers_from_stall_with_diagnostic_and_fresh_fallback
     try:
         events = list(chat.say("Remove P28 companion"))
         assert any(e.kind == "progress" and "task-166.log" in e.text for e in events)
-        assert events[-1].kind == "done" and events[-1].text == "Fixed deadlock"
-        assert len(calls) == 2
+        assert events[-1].kind == "done" and events[-1].text == verified
+        assert [sid for sid, _ in calls] == ["sess-1", "sess-2"] + ["sess-2"] * missing_evidence
+        assert sum(e.meta.get("guard") == "reconcile" for e in events) == int(missing_evidence)
         assert "test deadlock has been running for over 60 seconds" in calls[1][1]
         assert "Original request:\nRemove P28 companion" in calls[1][1]
     finally:

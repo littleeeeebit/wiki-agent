@@ -483,16 +483,17 @@ def test_a_host_turn_that_reports_no_price_is_recorded_as_unknown_not_free(monke
     from agent.chat_session import Event
 
     def turn(prompt, payload, model, halt):
-        yield Event("done", '{"answers": {"x": "yes"}}', {"model": "gpt-6-sol"})
+        yield Event("done", '{"answers": {"x": "yes"}}', {"model": "gpt-6.1-sol"})
 
     monkeypatch.setattr(knowledge, "oneshot", turn)
-    said = knowledge.host_decides({}, {"x": decision.noul("?")}, "route", model="codex:gpt-6-sol")
+    said = knowledge.host_decides({}, {"x": decision.noul("?")}, "route", model="codex:gpt-6.1-sol")
     assert said["cost_usd"] is None
     request = req()
     res = decision.decide(request, returning({"x": 0.5}), Budget(seconds=5, calls=2, candidates=0), [], POLICY,
                           fallback=lambda *a: said)
     record = tracing.fallback_call(request, res)
     assert record["cost_usd"] is None and not record["cost_known"]
+    assert record["model_profile_id"] == "codex-gpt6" and record["reasoning_tier"] == "T2"
     assert tracing.totals([record])["cost_unknown"] == 1
 
 

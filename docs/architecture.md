@@ -69,6 +69,57 @@ held-out validation. Operating records are namespaced by scope and canonical
 Git identity; project results never become shared rules automatically. Normal
 Stop hooks and conversations do not start experiments.
 
+The [interactive overlay comparison](self-improvement.md#interactive-model-overlays)
+runs directly through `tool/eval/model_overlay_ab.py`. It reads four tasks
+from `eval/model-overlays/tasks.toml`, verifies parent and reference behavior
+offline, then requires one live smoke on each host before starting the
+pairs. Each must edit in-scope source, pass a public pytest check and
+reach the private grader. Each turn uses a fresh isolated `ChatSession`
+and a single-commit checkout. Gemini uses managed file and command tools.
+Its command tool reads the parent's three dependency lists for hooks,
+chat and testing to stage installed packages, including FastAPI and pytest-xdist.
+Codex keeps its workspace-write sandbox. On Windows these checkouts
+inherit permissions under `%LOCALAPPDATA%\wiki-agent\trials` outside
+`%TEMP%`. The Codex trial process omits WindowsApps execution aliases.
+Its Python scratch directories inherit the checkout's permissions so
+the restricted process can reopen its own pytest fixtures.
+
+The evaluator checks Git history and paths again after the turn. The grader
+copies only in-scope source edits to a clean parent and runs private pytest
+probes. Diff counts exclude `.scratch/`, `__pycache__/`, `.pytest_cache/`
+and `.pytest-chat-session/`. Test output under other names can still
+increase diff size and out-of-scope counts.
+
+The evaluator owns its lock, retry limit, scoring and resumable ledger
+under `eval/model-overlays/results/guarded/`. Each scheduled slot has its
+own retry. The invalid run in `interactive/` and the stopped run in
+`guarded-suite1/` have separate ledgers under the same results directory.
+The comparison measures prompts and their runtime checks together at
+the recorded source commit. It never changes production activation.
+The [comparison report](eval/model-overlay-ab-comparison.md) describes
+the measured differences and their limits.
+
+### Evaluation inputs
+
+`tool/eval-inputs.toml` records the 76 retained paths, consumers, lengths,
+SHA-256 digests and blob IDs at commit
+`9bbe22dda897a1839ff76b1e1d561f3f3b9be4f3`. The repository retains that
+commit under `refs/tags/eval-inputs-model-overlay-opt-01-v1`.
+`tool/eval_inputs.py` verifies local Git objects and preflights every
+destination in a requested group before atomically publishing missing
+files. It refuses conflicting bytes. The [checkout procedure](development.md#preparing-evaluation-inputs)
+explains how to acquire the snapshot separately.
+
+Source startup restores six fitted Jev policy files and the unfitted shadow
+router policy before importing the application. Pytest prepares all inputs
+after isolating the environment and before collection. The
+[installer](windows-release.md#build-inputs) reads the six fitted policies
+directly from the pinned blobs. Installed startup reads immutable resources
+without invoking Git. The tracked overlay task manifest uses locally
+available historical source commits independently of these resources.
+
+### Session and workflow ownership
+
 Native hooks own SessionStart context, UserPromptSubmit injection, PreToolUse
 checks and Stop reconciliation. `host_boundary.py` redirects accidental legacy
 desktop commands to the application's workflow. Reinstall removes the old
@@ -131,7 +182,13 @@ The layers describe prompt composition. The five enforcement mechanisms in
    instructions live in `ChatSession.system` and stay independent of the model.
 2. The active model selects one short behavioral overlay. The first matching
    pattern in `agent.model_profiles` names a file in `tool/prompts/models/`.
-   Unknown models get empty text. At process or thread start and resume,
+   All ten registered profiles are active. Unknown models get empty text.
+   Exact Helium, Sol, Terra and Luna entries precede family patterns.
+   `resolve()` normalizes the production model and `candidate()` identifies
+   its registered profile. The isolated evaluator supplies an immutable
+   profile ID and frozen text, or an empty control. This choice lasts
+   one interactive attempt, suppresses session-level retries and clears
+   on close or model change. At process or thread start and resume,
    `resolved_instructions()` combines the shared text, overlay and current
    question protocol for the provider's system or developer channel. Direct
    Gemini ear and eye requests carry the overlay in `systemInstruction`.
@@ -144,6 +201,30 @@ session and resume IDs and schedules a fresh architecture header. This also
 applies to automatic fallback and recovery. The server supplies task context
 and strips marked profile blocks before clipping history for a handoff.
 An effort change within the same provider and profile can resume the thread.
+
+Write checks use the active profile ID, including the frozen ID in the
+comparison. An empty treatment turns both off. GPT-6 sessions use explicit
+`Files in scope` lists for a file budget. They flag out-of-scope edits
+and repeated identical passing checks without an intervening edit, once
+per kind per turn. Native patches identify the paths directly. Scoped
+turns snapshot Git's dirty paths and timestamps at turn start so unchanged
+pre-existing work does not trigger advice. Shell edits invalidate earlier
+passes even without a file list or after a scope warning. If Git status
+fails, the guard forgets earlier passes and still checks native patches.
+The app server can steer the running model. Isolated
+`exec` accepts input only at launch, so it gets the budget up front and
+records subsequent advisories. Neither path changes tool permissions.
+
+Gemini Deep and Helium write turns compare the numbered checklist with
+evidence in the closing reply and check for changes to explicitly scoped
+files. Managed commands record passing checks against the current file
+timestamps. After a verified edit, a prose summary citing the evidence
+can close the turn. A partial numbered response, stale check or missing
+edit at completion can trigger one continuation on the same ACP session
+within the original evaluation deadline. Across image follow-ups and
+checklist continuations, a token total is known only if every prompt
+reported that field. Explicit blockers and cancellation suppress the
+continuation. The check state stays local to the turn.
 
 ## Reasoning tiers and leaf turns
 
@@ -190,6 +271,21 @@ Spec and review assignments describe available choices only. The
 [shadow router](jev-maintenance.md#subagent-shadow-observations) records
 predictions separately from execution. It never changes a session's
 tools, the model picker, UI actions or guards.
+
+`ChatSession.say` counts tool starts within a turn. A repeated verification
+command counts as redundant until an observed edit resets the comparison.
+This estimate uses the host's displayed command, which can be truncated.
+The work queue adds rejected completion claims and the number of changed
+paths outside the declared refactor scope after the gate runs. Unconstrained
+writes have unknown churn. An absent or invalid completion flag stays
+unknown at the telemetry boundary. The grounding inventory never limits edits.
+
+`main.tracing.turn_fields` keeps only known profile IDs, catalog leaf names
+and their tiers, counts, a ratio and a flag. The coordinator is T2 and has
+no leaf name. Task usage is recorded once at exit, including failures with
+unknown usage. Replaying a prior answer incurs no new call. The
+[paired comparison](eval/model-overlay-ab-comparison.md) uses a separate
+local ledger and scores completion claims with frozen tests.
 
 ## Processes and state
 

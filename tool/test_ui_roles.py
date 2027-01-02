@@ -119,8 +119,10 @@ def test_live_turn_pool_keys_and_child_costs(tmp_path, monkeypatch, tools):
             if not tools:
                 assert args[0] == "task"  # Resume matches the original prompt exactly.
             assert live["slot"] == slot and live["model"] == role["model"] and live["effort"] == role["effort"]
-            yield SimpleNamespace(kind="done", text="ok", meta={"tokens": {"in": 2, "out": 3}})
-        return SimpleNamespace(id="test", alive=True, close=Mock(), say=say)
+            assert (session.subagent_leaf, session.reasoning_tier) == (slot, ui_roles.tier_for(slot))
+            yield SimpleNamespace(kind="done", text="ok", meta={"tokens": {"in": 2, "out": 3}, "tool_calls": 2})
+        session = SimpleNamespace(id="test", alive=True, close=Mock(), say=say)
+        return session
     monkeypatch.setattr(refactor, "ChatSession", chat)
     monkeypatch.setattr(refactor.omm_header, "attach_due", lambda chat, where, text: text + " Verify structure directly from code")
     monkeypatch.setattr(refactor.work, "remember", Mock())
@@ -134,6 +136,10 @@ def test_live_turn_pool_keys_and_child_costs(tmp_path, monkeypatch, tools):
         w.collect(child)
         w.collect(idle)
         assert created == [(FAST["model"], None), (MAIN["model"], "high")]
+        saved = [c.kwargs for c in refactor.work.remember.call_args_list if c.args[1] == "assistant"]
+        assert [r["subagent_leaf"] for r in saved] == ["fast", "main", "fast"]
+        assert [r["reasoning_tier"] for r in saved] == ["T1", "T2", "T1"]
+        assert [r["tool_calls"] for r in saved] == [2, 2, 2]
         assert w.live() is None
         assert w.spent()["by_role"] == {"main": {"calls": 2, "tokens": 14}, "fast": {"calls": 2, "tokens": 10}}
         assert w.spent()["calls"] == 4 and w.spent()["tokens"] == 24
@@ -156,13 +162,15 @@ def test_interrupted_or_failed_usage_is_counted_once_including_cache(tmp_path, m
         if interrupted:
             chat.turn_tokens = used
             raise RuntimeError("stream stopped")
-        yield SimpleNamespace(kind="error", text="provider error", meta={"tokens": used})
+        yield SimpleNamespace(kind="error", text="provider error", meta={"tokens": used, "tool_calls": 3})
     chat = SimpleNamespace(id="test", alive=True, close=Mock(), say=say, is_codex=True)
     monkeypatch.setattr(refactor, "ChatSession", lambda *a, **kw: chat)
     monkeypatch.setattr(refactor.omm_header, "attach_due", lambda chat, where, text: text)
     monkeypatch.setattr(refactor.work, "remember", Mock())
     with pytest.raises(RuntimeError if interrupted is True else refactor.Stop):
         refactor.turn(child, run, "task", "sys", tmp_path, git_check=False, role=MAIN, role_slot="main")
+    saved = refactor.work.remember.call_args.kwargs
+    assert saved["subagent_leaf"] == "main" and saved["tool_calls"] == (None if interrupted else 3)
     assert w.spent()["cache_read"] == 13
     w.collect(child)
     spent = w.spent()

@@ -146,18 +146,18 @@ def foreign_grant(queue: Path, n: int, version: int, process: dict) -> Path:
 def test_a_draining_protocol_holder_keeps_the_legacy_marker_until_it_leaves(queue):
     """The interlock marker stays while another protocol's grant is active: nothing starts behind its back."""
 
-    release, lines, order = threading.Event(), Lines(), []
-    old, errors = background("v1", hold=release, version=1, lines=Lines(), order=order)
-    until(lambda: order == ["v1"])   # The ticket is published before the grant writes the marker.
+    lines, order = Lines(), []
     marker = queue / "holder"
-    assert marker.exists()   # the grant wrote the legacy marker
-    newer, newer_errors = background("v2", lines=lines, request=gpu_queue.Request(compute="none", cpu=0))
-    until(lambda: any("protocol" in line for line in lines))
-    assert marker.exists(), "the marker went while another protocol still held a grant"
-    release.set()
-    old.join(30)
+    with gpu_queue.held("v1", version=1, say=Lines()):
+        assert marker.exists()   # the grant wrote the legacy marker
+        newer, errors = background("v2", lines=lines, order=order, request=gpu_queue.Request(compute="none", cpu=0))
+        until(lambda: any("protocol" in line for line in lines))
+        assert marker.exists(), "the marker went while another protocol still held a grant"
+        assert not order
     newer.join(30)
-    assert not errors and not newer_errors
+    assert not newer.is_alive() and not errors
+    assert order == ["v2"]
+    assert not marker.exists()
 
 
 def test_an_exited_incompatible_grant_is_cleared_so_a_waiter_is_not_stalled(queue):

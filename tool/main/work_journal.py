@@ -7,7 +7,7 @@ from pathlib import Path
 
 from agent import deepseek
 from common import Veil, errorlog, within
-from . import memory
+from . import memory, tracing
 
 
 def partial(events: list[dict]) -> str:
@@ -52,6 +52,8 @@ class Journal:
                 keep.add("session_id")
         row = {"kind": kind, "text": payload.get("text", ""), "ts": payload["ts"],
                "meta": {k: v for k, v in meta.items() if k in keep}}
+        if kind in ("done", "error"):
+            row["meta"].update(tracing.turn_fields(meta))
         # The event's session_id belongs to the UI. Only the provider's thread can resume a cut first turn.
         # A leaf's progress survives a restart, but its disposable thread must never replace the coordinator.
         thread = None if self.leaf or getattr(chat, "isolated", False) else getattr(chat, "session_id", None)
@@ -103,10 +105,14 @@ def _reason(header: dict, events: list[dict], done: dict | None) -> str:
     if resume.get("provider"):
         header["provider"] = resume["provider"]
     if done is None:
+        error = next((e for e in reversed(events) if e["kind"] == "error"), None)
+        if error:
+            header.update(tracing.turn_fields(error["meta"]))
         if resume.get("session_id") and not any(e["kind"] == "error" for e in events):
             header.update(session_id=resume["session_id"], model=resume["model"])
         return "서버가 종료되어 작업이 중단됐습니다. 다시 요청하기 전에 실행 결과를 확인하세요."
     meta = done["meta"]
+    header.update(tracing.turn_fields(meta, header.get("provider", "")))
     header.update({k: meta[k] for k in ("model", "actual_model", "tokens", "cost_usd", "ms") if k in meta})
     if not meta.get("error") and meta.get("session_id"):
         header["session_id"] = meta["session_id"]

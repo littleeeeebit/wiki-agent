@@ -335,19 +335,29 @@ def test_the_capture_helper_builds_from_the_systems_metadata_and_starts(tmp_path
     assert done.returncode == 0 and done.stdout.strip() == "owner_capture ok"
 
 
+def start_fixture(session, folder):
+    (folder / "words.txt").write_text(" ".join(owner_round.words()), encoding="utf-8")
+    (folder / "marks.txt").write_text("\n".join(owner_round.marks(640, 360)), encoding="utf-8")
+    out = folder / "window.json"
+    root = session.start("fixture1", [sys.executable, str(owner_round.FIXTURE_PY), "--title", owner_round.FIXTURE,
+                                      "--words", str(folder / "words.txt"), "--marks", str(folder / "marks.txt"),
+                                      "--rect", "40", "40", "640", "360", "--out", str(out)], folder)
+    # Both native tests allow for a cold Tk startup on a shared runner.
+    named = owner_round._waited(out, owner_round.FIXTURE_SECONDS * 3, threading.Event())
+    if named is None:
+        code = session.jobs["fixture1"].code(root)
+        log = session.folder / "evidence" / "fixture1.log"
+        tail = log.read_text(encoding="utf-8", errors="replace")[-1000:]
+        pytest.fail(f"fixture never named its window (exit={code}): {tail}")
+    return named
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="the fixture is a Windows window")
 def test_the_fixture_shows_its_page_and_is_bound_by_its_job_and_title(tmp_path):
     import desktop_session
 
-    page = owner_round.words()
     with alone(), desktop_session.look(tmp_path, "fixture", own=True) as session:
-        folder = session.reserve("files")
-        (folder / "words.txt").write_text(" ".join(page), encoding="utf-8")
-        (folder / "marks.txt").write_text("\n".join(owner_round.marks(640, 360)), encoding="utf-8")
-        session.start("fixture1", [sys.executable, str(owner_round.FIXTURE_PY), "--title", owner_round.FIXTURE,
-                                   "--words", str(folder / "words.txt"), "--marks", str(folder / "marks.txt"),
-                                   "--rect", "40", "40", "640", "360", "--out", str(folder / "window.json")], folder)
-        named = owner_round._waited(folder / "window.json", owner_round.FIXTURE_SECONDS, threading.Event())
+        named = start_fixture(session, session.reserve("files"))
         # A handle is read only from its own desktop: the probe runs alongside the fixture.
         probe = (f"import json, owner_round; seen = owner_round.window({named['hwnd']}); print(json.dumps({{**seen, "
                  f"'titled': owner_round.fixtures(), 'none': sorted(owner_round.shown([])), "
@@ -431,14 +441,8 @@ def test_the_fixture_refuses_every_change_paints_its_marks_and_the_helper_reads_
     interactive = os.environ.get("WIKI_DESKTOP_CAPTURE") == "1"
     with alone(), desktop_session.look(tmp_path, "guard", own=not interactive) as session:
         folder = session.reserve("files")
-        (folder / "words.txt").write_text(" ".join(owner_round.words()), encoding="utf-8")
-        (folder / "marks.txt").write_text("\n".join(owner_round.marks(640, 360)), encoding="utf-8")
         (folder / "changes.py").write_text(CHANGES, encoding="utf-8")
-        session.start("fixture1", [sys.executable, str(owner_round.FIXTURE_PY), "--title", owner_round.FIXTURE,
-                                   "--words", str(folder / "words.txt"), "--marks", str(folder / "marks.txt"),
-                                   "--rect", "40", "40", "640", "360", "--out", str(folder / "window.json")], folder)
-        named = owner_round._waited(folder / "window.json", owner_round.FIXTURE_SECONDS * 3, threading.Event())
-        assert named is not None, "the fixture window never named itself"
+        named = start_fixture(session, folder)
         session.observe()
         pid = session.record["jobs"]["fixture1"]["members"][0]["pid"]
         code, out, why = session.run("changes", [sys.executable, str(folder / "changes.py"), str(named["hwnd"]),

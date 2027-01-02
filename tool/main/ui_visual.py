@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from . import ui_consistency
+from .ui_evidence import action_keys, actions_of, requested_edits
 
 SEEN = (1920, 375)  # Paired renders shared by generation, critique and adoption.
 
@@ -244,51 +245,83 @@ def references(views, current, images, limit):
     return related
 
 
-def review(w, run, item, screens, views, folder):
-    from . import ui_actions, ui_refine
+def _required_labels(screen, marks):
+    actions = actions_of(screen)
+    for action in actions:
+        if marks.get(str(action.get("id"))) not in ("keep", "hide"):
+            continue
+        keys = action_keys(action, actions)
+        if len(keys) == 1 and (key := next(iter(keys))).startswith("text:"):
+            yield key.removeprefix("text:")
 
+
+def _add_context(row, images, screen, width, prior, views, purposes):
+    view = views[screen["name"]]
+    if screen.get("state_of"):
+        row["state_of"] = screen["state_of"]
+    original = screen.get("shots", {}).get(str(width))
+    before = prior.get("first_shots", prior.get("shots", {})).get(str(width))
+    if before and Path(before).is_file():
+        images.append(Path(before))
+        row["before_edit"] = len(images)
+    elif original and Path(original).is_file():
+        images.append(Path(original))
+        row["original"] = len(images)
+        if (parent := screen.get("state_of")) in views:
+            before, after = (v.get("fingerprint", {}).get(str(width), {}).get("parts", {})
+                             for v in (views[parent], view))
+            if changes := list(ui_consistency.part_changes(before, after)):
+                row["parent_purpose"] = purposes.get(parent, "")
+                row["measured_changes"] = changes
+
+
+def _batch_images(ui, batch, item, views, purposes, marks, edits):
+    images, manifest, targets, hashes, required = [], [], {}, {}, {}
+    previous = item["rounds"][-1].get("views", {}) if edits and item.get("rounds") else {}
+    for screen in batch:
+        name = screen["name"]
+        view = views[name]
+        prior = previous.get(name, {}) if not screen.get("state_of") and any(e["screen"] == name for e in edits) else {}
+        if labels := list(_required_labels(screen, marks)):
+            required[name] = labels
+        hashes[name] = digest(item["mockups"][name], view, screen)
+        for width in widths(screen):
+            images.append(Path(view.get("first_shots", view["shots"])[str(width)]))
+            targets[len(images)] = name, width
+            row = dict(image=len(images), screen=name, size=ui.viewport(screen, width),
+                       purpose=purposes.get(name, ""), surface=screen.get("surface", "app"))
+            _add_context(row, images, screen, width, prior, views, purposes)
+            manifest.append(row)
+    return images, manifest, targets, hashes, required
+
+
+def _record_results(views, hashes, targets, results, manifest):
+    # Replace findings only for the graded screens. Related screenshots are context.
+    for name, reviewed in hashes.items():
+        findings = [f for f in views[name]["findings"] if f.get("rule") != "visual-review"]
+        views[name] = dict(views[name], findings=findings, visual={}, reviewed=reviewed)
+    for (name, width), row, source in zip(targets.values(), results, manifest):
+        view = views[name]
+        if (parent := source.get("state_of")) in views:
+            view["reviewed_parent"] = views[parent].get("reviewed")
+        if changes := row.pop("role_changes", None):
+            measured = {change[0] for change in source.get("measured_changes", [])}
+            if accepted := {k: v for k, v in changes.items() if k in measured}:
+                row = dict(row, role_changes=accepted)
+        view["visual"][str(width)] = row
+        if row["fix"]:
+            view["findings"].append(dict(rule="visual-review", tier="floor", source="audit", where=name,
+                                         widths=[width], what=f"{width}px · {row['fix']} · 유지할 부분 — {row['keep']}"))
+
+
+def review(w, run, item, screens, views, folder):
     ui = w.home
     group = run["candidates"]
     marks = group.get("marks") or {}
     purposes = {p["screen"]: p["purpose"] for p in group.get("purposes", [])}
     for batch in batches(screens, ui.MAX_IMAGES, views=views):
-        images, manifest, targets, hashes, required = [], [], {}, {}, {}
-        edits = ui_refine.requested_edits(item, {s["name"] for s in batch})
-        previous = item["rounds"][-1].get("views", {}) if edits and item.get("rounds") else {}
-        for screen in batch:
-            name = screen["name"]
-            view = views[name]
-            prior = previous.get(name, {}) if not screen.get("state_of") and any(e["screen"] == name for e in edits) else {}
-            actions = ui_actions.of(screen)
-            for action in actions:
-                if marks.get(str(action.get("id"))) not in ("keep", "hide"):
-                    continue
-                keys = ui_actions.action_keys(action, actions)
-                if len(keys) == 1 and (key := next(iter(keys))).startswith("text:"):
-                    required.setdefault(name, []).append(key.removeprefix("text:"))
-            hashes[name] = digest(item["mockups"][name], view, screen)
-            for width in widths(screen):
-                images.append(Path(view.get("first_shots", view["shots"])[str(width)]))
-                targets[len(images)] = name, width
-                row = dict(image=len(images), screen=name, size=ui.viewport(screen, width),
-                           purpose=purposes.get(name, ""), surface=screen.get("surface", "app"))
-                if screen.get("state_of"):
-                    row["state_of"] = screen["state_of"]
-                original = screen.get("shots", {}).get(str(width))
-                before = prior.get("first_shots", prior.get("shots", {})).get(str(width))
-                if before and Path(before).is_file():
-                    images.append(Path(before))
-                    row["before_edit"] = len(images)
-                elif original and Path(original).is_file():
-                    images.append(Path(original))
-                    row["original"] = len(images)
-                    if (parent := screen.get("state_of")) in views:
-                        before, after = (v.get("fingerprint", {}).get(str(width), {}).get("parts", {})
-                                         for v in (views[parent], view))
-                        if changes := list(ui_consistency.part_changes(before, after)):
-                            row["parent_purpose"] = purposes.get(parent, "")
-                            row["measured_changes"] = changes
-                manifest.append(row)
+        edits = requested_edits(item, {s["name"] for s in batch})
+        images, manifest, targets, hashes, required = _batch_images(ui, batch, item, views, purposes, marks, edits)
         request = dict(depth=group["depth"], images=manifest)
         if edits:
             request["requested_edits"] = edits
@@ -312,22 +345,7 @@ def review(w, run, item, screens, views, folder):
             results = ui.asked(w, run, "studio:visual", task, "ui-visual", lambda v: verdicts(v, targets),
                                tuple(images), where=folder, system=REVIEW, write=False, tools="", isolate=True, git_check=False)
             ui.improvement.atomic(cache, [dict(row, image=i) for i, row in zip(targets, results)])
-        # Replace findings only for the graded screens. Related screenshots are context.
-        for name, reviewed in hashes.items():
-            findings = [f for f in views[name]["findings"] if f.get("rule") != "visual-review"]
-            views[name] = dict(views[name], findings=findings, visual={}, reviewed=reviewed)
-        for (name, width), row, source in zip(targets.values(), results, manifest):
-            view = views[name]
-            if (parent := source.get("state_of")) in views:
-                view["reviewed_parent"] = views[parent].get("reviewed")
-            if changes := row.pop("role_changes", None):
-                measured = {change[0] for change in source.get("measured_changes", [])}
-                if accepted := {k: v for k, v in changes.items() if k in measured}:
-                    row = dict(row, role_changes=accepted)
-            view["visual"][str(width)] = row
-            if row["fix"]:
-                view["findings"].append(dict(rule="visual-review", tier="floor", source="audit", where=name,
-                                             widths=[width], what=f"{width}px · {row['fix']} · 유지할 부분 — {row['keep']}"))
+        _record_results(views, hashes, targets, results, manifest)
 
 
 def require_review(item, screens, *, approved_round=None):

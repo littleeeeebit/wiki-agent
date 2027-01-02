@@ -17,6 +17,7 @@ import zipfile
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+import eval_inputs
 from agent import build_antigravity_guard, cli_command
 from decision import MODELS
 
@@ -28,8 +29,7 @@ REPOSITORY = "littleeeeebit/wiki-agent"
 DEFAULT_UPDATE_FEED = f"https://github.com/{REPOSITORY}/releases/latest/download/latest.json"
 FOLDERS = ("tool", "operator", "craft", "skills", "docs", "adapters")
 FILES = ("SCHEMA.md", "ENFORCEMENT.md", "MAINTENANCE.md", "README.md", "index.md", "DESIGN.md",
-         "requirements-hooks.txt", "requirements-chat.txt", "eval/jev/policy.json", "eval/jev/relation-policy.json",
-         *(f"eval/jev/{model}/{name}" for model in MODELS for name in ("policy.json", "relation-policy.json")))
+         "requirements-hooks.txt", "requirements-chat.txt")
 
 
 def run(argv, *, cwd: Path | None = None, **kwargs):
@@ -156,18 +156,24 @@ def updater_signature(installer: Path, signature: Path, key: str, version: str) 
 
 
 def stage(destination: Path, version: str, revision: str, screen: Path | None = None) -> Path:
-    """Only tracked runtime/resources, never the builder's data, keys or absolute paths."""
+    """Stage tracked resources and the six policies from the retained Git snapshot."""
     if destination.exists():
         raise ValueError(f"Build directory already exists: {destination}")
     app = destination / "app"
+    policies = eval_inputs.blobs(ROOT, "installer")
+    expected = {f"eval/jev/{prefix}{name}" for prefix in ("", *(f"{m}/" for m in MODELS))
+                for name in ("policy.json", "relation-policy.json")}
+    if policies.keys() != expected:
+        raise ValueError("Incomplete or unexpected installer policies")
     app.mkdir(parents=True)
+    eval_inputs.publish(app, policies)
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode("utf-8").split("\0")
     for name in tracked:
         path = Path(name)
         if not name or not (name in FILES or any(name.startswith(folder + "/") for folder in FOLDERS)):
             continue
         if (path.name.startswith(("test_", "conftest")) or "__pycache__" in path.parts
-                or name.startswith("tool/eval/")
+                or name.startswith("tool/eval/") or name in ("tool/eval-inputs.toml", "tool/eval_inputs.py")
                 or (name.startswith("adapters/") and name != "adapters/example.toml")):
             continue
         source = ROOT / path

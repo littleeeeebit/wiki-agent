@@ -46,7 +46,9 @@ import uuid
 from collections import Counter
 
 import decision
+from agent import model_profiles
 from common import settings
+from . import subagent_tiers
 
 try:
     from langfuse import Langfuse, propagate_attributes
@@ -256,7 +258,33 @@ def fallback_call(req: dict, res: dict, *, parent: str | None = None,
                 sent={"state": req["state_en"], "questions": {n: req["questions"][n] for n in host["asked"]}},
                 state_revision=state_revision, elapsed_ms=host.get("elapsed_ms"), cost_usd=host.get("cost_usd"),
                 outcome="failed" if host.get("error") else "ok", request_id=req["request_id"],
-                asked=len(host["asked"]), settled=len(host["answers"]))
+                asked=len(host["asked"]), settled=len(host["answers"]),
+                **turn_fields(dict(host, tool_calls=0, redundant_verify_ratio=0.0, out_of_scope_churn=0)))
+
+
+_TIERS = {name: leaf.tier for group in subagent_tiers.CATALOG.values() for name, leaf in group.items()}
+_PROFILES = {p.id for p in model_profiles.PROFILES}
+
+
+def turn_fields(meta: dict, provider: str = "") -> dict:
+    """Only closed identifiers and measurements cross from a host event into telemetry."""
+    model = meta.get("actual_model") or meta.get("model")
+    profile = meta.get("model_profile_id")
+    if profile is None and isinstance(model, str):
+        if not provider:
+            provider = "codex" if model.startswith("gpt-") else "agy" if model.startswith("gemini-") else ""
+        profile = model_profiles.resolve(model_profiles.qualified(provider, model)).id
+    leaf = meta.get("subagent_leaf")
+    leaf = leaf if isinstance(leaf, str) and leaf in _TIERS else None
+    ratio = meta.get("redundant_verify_ratio")
+    churn = meta.get("out_of_scope_churn")
+    calls = meta.get("tool_calls")
+    return {"model_profile_id": profile if isinstance(profile, str) and profile in _PROFILES else "",
+            "reasoning_tier": _TIERS.get(leaf, subagent_tiers.T2), "subagent_leaf": leaf,
+            "redundant_verify_ratio": ratio if type(ratio) in (float, int) and 0 <= ratio <= 1 else None,
+            "false_done_flag": meta.get("false_done_flag") if type(meta.get("false_done_flag")) is bool else None,
+            "out_of_scope_churn": churn if type(churn) is int and churn >= 0 else None,
+            "tool_calls": calls if type(calls) is int and calls >= 0 else None}
 
 
 def host_call(meta: dict, *, provider: str, owner: str = "host", turn: str = "",
@@ -269,7 +297,7 @@ def host_call(meta: dict, *, provider: str, owner: str = "host", turn: str = "",
     return call("draft", owner, provider, model=meta.get("model"), state_revision=state_revision,
                 elapsed_ms=int(elapsed) if isinstance(elapsed, (int, float)) and math.isfinite(elapsed) else None,
                 tokens=meta.get("tokens"), cost_usd=raw_cost, outcome=outcome,
-                turn=turn, session_id=meta.get("session_id"))
+                turn=turn, session_id=meta.get("session_id"), **turn_fields(meta, provider))
 
 
 def totals(calls: list[dict]) -> dict:

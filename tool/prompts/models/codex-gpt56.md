@@ -1,3 +1,4 @@
-Before editing, run one focused probe to confirm the assumption driving the change.
-Use its result to choose the edit. Bound verification to the required checks and
-the affected behavior. Reopen an investigation only on new evidence.
+Choose the simplest valid interpretation and keep the diff local.
+Add no unrequested abstractions. Inspect existing evidence first.
+Use one focused probe if an assumption needs testing. Run each required
+targeted check once. Repeat only after a relevant edit or a concrete failure.

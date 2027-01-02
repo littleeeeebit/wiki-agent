@@ -8,8 +8,7 @@ A session reads by default. `write=True` opens one in a repository checkout;
 implementation sessions use full access, while explicitly non-bypass callers
 can still route writes through `approval` and `answer`. Codex runs `app-server`,
 which keeps one process across turns and is the only way Codex asks;
-`exec` is left to the isolated explanation and
-the refactor proposer, whose bypass writes in its candidate checkout.
+`exec` runs isolated turns, including workspace-confined paired trials.
 
 `verification=<artifact directory>` is an independent Cloud review cell, not
 an implementation session: it executes and creates verification files with
@@ -42,7 +41,8 @@ from .astra_guard import ASTRA, cliff, guard
 from .chat_deepseek import DeepSeekSession, DshFollowups
 from .session_names import JOB_PREFIX
 
-from .chat_events import Event, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta, _user, merged
+from .chat_events import (Event, TurnMetrics, _claude_hook, _hook, _patch_meta, _result_meta, _tool_brief, _tool_meta,
+                          _user, check_result, merged)
 from .chat_local import claude_usage, cli_command, codex_usage, end_servers, quota_windows, reopen_servers
 from . import antigravity, antigravity_cli, chat_busy, deepseek, model_profiles, read_tools
 from .turn_activity import JobActivityMonitor, recover_stalls
@@ -218,7 +218,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                  verification: Path | None = None, env: dict | None = None,
                  fast: bool = False, results: list[str] | None = None, choices: bool = False,
                  web: dict | None = None, read_roots: tuple[Path, ...] | list[Path] = (),
-                 local_reads=False, hub_root=None, output_schema: dict | None = None) -> None:
+                 local_reads=False, hub_root=None, output_schema: dict | None = None,
+                 treatment: model_profiles.Treatment | None = None) -> None:
         self.output_schema = output_schema
         self.repo = Path(repo)
         self.local_reads, self.hub_root = local_reads, hub_root
@@ -255,6 +256,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self.id = uuid.uuid4().hex
         self.parent_id = parent_id
         self.leaf_depth = 0
+        self.reasoning_tier = "T2"
+        self.subagent_leaf = None
         # The CLI's login is whatever its environment points at (`CODEX_HOME`,
         # Claude's config). Held from here, so a restart or a `--resume` goes
         # on as the same account even if the server's environment changed.
@@ -280,7 +283,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self.choices = choices
         # Changing model or effort restarts the process and resumes a compatible conversation.
         self.model = _normalized_model(model)
-        self.overlay_id = model_profiles.resolve(self.model).id
+        self._set_treatment(treatment, isolated, resume)
         self.intended_model = self.model
         self._fallback_active = False
         self._history = deque(maxlen=6)
@@ -290,6 +293,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         self.intended_effort = self.effort
         self.fast = fast
         self.isolated = isolated
+        self._reconciled = False
         self.session_id: str | None = resume
         self._resume: str | None = resume
         self._proc: subprocess.Popen | None = None
@@ -413,8 +417,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
 
     @property
     def app(self) -> bool:
-        """A Codex session on `codex app-server`: every one but the isolated
-        explanation, which `exec` runs with the user's config left out —
+        """Isolated Codex sessions use `exec` with the user's config left out —
         `app-server` has no `--ignore-user-config`."""
         return self.is_codex and not self.isolated
 
@@ -423,15 +426,32 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         """How this session asks the person, for the host it runs on now.
         Claude's read focuses have no `AskUserQuestion` and use their
         preamble's `choices` block as they are."""
+        if self._treatment is not None:
+            return ""
         if self.is_codex:
             return CODEX_ASKS if (self.write or self.choices) and self.app else ""
         if self.is_agy or self.is_deepseek:
             return CODEX_ASKS if self.write or self.choices else ""
         return CLAUDE_ASKS if self.write else ""
 
+    def _set_treatment(self, treatment, isolated, resume):
+        self._treatment = treatment
+        if treatment is None:
+            self.overlay_id = model_profiles.resolve(self.model).id
+            return
+        if not isinstance(treatment, model_profiles.Treatment) or not isolated or resume or self.bypass:
+            raise ValueError("Treatment requires a fresh isolated session without bypass")
+        if self.tools and not (self.write and (self.is_codex or self.is_agy) and not self.read_roots and not self.local_reads):
+            raise ValueError("Interactive treatment requires a confined Codex or Agy checkout")
+        treatment.instructions(self.model)
+        self.overlay_id = treatment.id
+
     def resolved_instructions(self) -> str:
-        overlay = model_profiles.resolve(self.model).text
-        return "\n\n".join(filter(None, (self.system, overlay))) + self.asking
+        if self._treatment is not None:
+            overlay = self._treatment.instructions(self.model)
+        else:
+            overlay = model_profiles.resolve(self.model).text if self.overlay_id else ""
+        return model_profiles.frame(self.system, overlay, self.asking)
 
     @property
     def source_only(self) -> bool:
@@ -492,6 +512,10 @@ class ChatSession(AntigravitySession, DeepSeekSession):
 
     def _cli_environment(self):
         named = {**self._env, "WIKI_AGENT_JOB": JOB_PREFIX + self.job_uuid, "WIKI_AGENT_MODEL": self.model or ""}
+        if os.name == "nt" and self.is_codex and self.write and self._treatment is not None:
+            # App execution aliases cannot be started by the restricted Windows token.
+            named["PATH"] = os.pathsep.join(p for p in named.get("PATH", "").split(os.pathsep)
+                                             if "windowsapps" not in p.lower().split("\\"))
         return deepseek.environment(self.model, named)
 
     def _claude_args(self) -> list[str]:
@@ -541,18 +565,34 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     raise ValueError(f"Codex 기능을 끌 수 없다: {feature}")
         return caps
 
+    @staticmethod
+    def _codex_workspace_shell(caps: codex_cli.Capabilities) -> list[str]:
+        options = caps.features("--enable", "shell_tool", "unified_exec")
+        if os.name == "nt":
+            options += ["-c", 'windows.sandbox="unelevated"']
+        return options
+
     def _codex_command(self) -> list[str]:
         cli = cli_command("codex")
         caps = self._codex_capabilities(cli)
         self.model_name = self.model.removeprefix("codex:")
         if not self.app:
+            trial = self.write and self._treatment is not None
+            sandbox = "workspace-write" if trial else "danger-full-access" if self.bypass else "read-only"
             cmd = [*cli, "exec", "--model", self.model_name,
-                   "--json", "--sandbox", "danger-full-access" if self.bypass else "read-only",
+                   "--json", "--sandbox", sandbox,
                    "-c", 'approval_policy="never"',
                    "-c", "developer_instructions=" + json.dumps(self.resolved_instructions(), ensure_ascii=False),
                    "--ephemeral", "--skip-git-repo-check", "--ignore-user-config",
                    "-c", "project_doc_max_bytes=0"]
-            if not self.bypass:
+            if trial:
+                cmd += caps.features("--disable", "hooks", "computer_use", "request_permissions_tool",
+                                     "browser_use", "browser_use_external", "browser_use_full_cdp_access",
+                                     "in_app_browser", "image_generation", "goals")
+                cmd += self._codex_workspace_shell(caps)
+                cmd += ["-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+                        "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true"]
+            elif not self.bypass:
                 cmd += caps.restricted_tools()
             cmd += caps.features("--disable", "apps", "plugins")
             cmd += caps.exec_options(self.effort, "fast" if self.fast else "default")
@@ -568,9 +608,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 cmd += caps.restricted_tools()
             else:
                 cmd += caps.features("--disable", "computer_use", "request_permissions_tool")
-                cmd += caps.features("--enable", "shell_tool", "unified_exec")
-                if os.name == "nt":
-                    cmd += ["-c", 'windows.sandbox="unelevated"']
+                cmd += self._codex_workspace_shell(caps)
             # Keep the JS host for dynamic reads. An image-only turn needs no tool loop.
             cmd += caps.features("--enable" if self.tools else "--disable", "code_mode_host")
         if self.source_only or self.searching:
@@ -1100,6 +1138,12 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         return policy
 
     def close(self) -> None:
+        if self._treatment is not None:
+            self._treatment = None
+            self.overlay_id = ""
+            self.session_id = self._resume = self._lost = None
+            self._history.clear()
+            self._handoff = ""
         # Taken from `stop` under its lock: once here, no stop still holds
         # this job's handle, so closing it cannot end a job that reuses it.
         with self._halting:
@@ -1245,9 +1289,11 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             return event
         self.turn_tokens.clear()  # A stopped stream can end before the final usage event. Include retries of this say only.
         ended = self._ended = threading.Event()   # this say's own: the next one cannot clear it
+        self._reconciled = False
         over = lambda: ended.is_set() or _ending or bool(halt and halt.is_set())  # noqa: E731 -- `end`, `end_all` or `halt`
         pending = DshFollowups() if self.is_deepseek or self.intended_model == ASTRA else None
         sent = ""
+        treatment = self._treatment
 
         def run_attempt(current_text, *, recovering: bool = False, stall_fallback: str = ""):
             def request():
@@ -1277,11 +1323,24 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     self._recovering_stall = False
                     self._stall_fallback = ""
 
-            yield from chat_busy.patiently(attempt, over, mark, lambda: self._capacity(over))
+            if treatment is not None:
+                yield from map(mark, attempt(False))
+            else:
+                yield from chat_busy.patiently(attempt, over, mark, lambda: self._capacity(over))
 
-        for event in recover_stalls(run_attempt, text, write=self.write, isolated=self.isolated, over=over, mark=mark,
-                                    has_session=lambda: bool(self.session_id or self._resume)):
-            self._remember(sent, event, over)
+        metrics = TurnMetrics()
+        # A reserved comparison turn is single-use even if the provider stalls or closes early.
+        events = run_attempt(text) if treatment is not None else recover_stalls(
+            run_attempt, text, write=self.write, isolated=self.isolated, over=over, mark=mark,
+            has_session=lambda: bool(self.session_id or self._resume))
+        for event in events:
+            if treatment is None:
+                self._remember(sent, event, over)
+            metrics.observe(event)
+            if event.kind in ("done", "error") and not event.meta.get("unsent"):
+                event.meta.update(metrics.fields(self))
+                if treatment is not None:
+                    event.meta["model_profile_id"] = treatment.id
             if self.is_deepseek and event.kind in ("done", "error"):
                 self._dsh_usage(event.meta.get("tokens"))
                 if pending:
@@ -1321,13 +1380,17 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 self._halt = None
             self._turn.release()
 
-    def _prepare_cli_turn(self, text: str, again: bool) -> str:
+    def _prepare_cli_turn(self, text: str, again: bool) -> tuple[str, model_profiles.CodexGuard | None]:
         fallback = getattr(self, "_stall_fallback", "")
         if self._lost and fallback:
             text = text + "\n\nOriginal request:\n" + fallback
         if self._cli_monitor is not None:
             self._cli_monitor.begin_turn()
-        return chat_busy.CONTINUE if again else text
+        text = chat_busy.CONTINUE if again else text
+        if self.write and self.overlay_id in model_profiles.CODEX_GUARD:
+            guard = model_profiles.CodexGuard(self.repo, text)
+            return text + guard.budget(), guard
+        return text, None
 
     def _say_cli(self, text, again, images, audio):
         completed = False
@@ -1337,7 +1400,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 self._lost = None
                 yield Event("error", "용량 초과로 끊긴 턴의 대화를 이어갈 수 없어 멈췄다 — 이미 한 변경을 확인하고 다시 보내라.")
                 return
-            text = self._prepare_cli_turn(text, again)
+            text, guard = self._prepare_cli_turn(text, again)
             assert self._proc and self._proc.stdin
             # An abandoned turn is closed in `finally`. A queue that already
             # holds a start event is not drained.
@@ -1380,7 +1443,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                 # The caller writes it on record; a resume must not try that thread again.
                 yield Event("context", f"Codex 이어가기 실패 — 새 대화로 시작했다 ({self._lost})")
                 self._lost = None
-            for event in merged(self._drain()):
+            for event in merged(self._drain(guard)):
                 completed = event.kind == "done" and not event.meta.get("error")
                 yield event
         finally:
@@ -1428,8 +1491,41 @@ class ChatSession(AntigravitySession, DeepSeekSession):
         detail = self._cli_monitor.diagnose() if self._cli_monitor is not None else ""
         return {"acp_prompt_timeout": True, **({"stall_detail": detail} if detail else {})}
 
-    def _drain(self):
-        deadline = BOOT_TIMEOUT if self.session_id is None else TURN_TIMEOUT
+    def _exec_result(self, item):
+        kind = item.get("type")
+        if self.write and self._treatment is not None:
+            if kind == "command_execution":
+                result = check_result(item.get("command"), item.get("exit_code"))
+                if not result.meta["passed"] and "CreateProcessAsUserW failed" in (item.get("aggregated_output") or ""):
+                    result.meta["launch_failed"] = True
+                yield result
+            elif kind == "file_change" and item.get("status") != "failed":
+                yield Event("tool", "", {"tool": "Edit"})
+        if self.results is not None and kind in ("command_execution", "mcp_tool_call"):
+            blocks = (item.get("result") or {}).get("content") or []
+            self.results.append(str(item.get("aggregated_output") or "\n".join(
+                str(b.get("text") or "") for b in blocks if isinstance(b, dict))))
+
+    def _codex_advice(self, guard, item):
+        if not guard or not isinstance(item, dict):
+            return
+        kind = item.get("type")
+        if kind in ("fileChange", "file_change") and item.get("status") not in ("failed", "declined"):
+            advice = guard.edit(item.get("changes") or [])
+        elif kind in ("commandExecution", "command_execution"):
+            code = item.get("exitCode", item.get("exit_code"))
+            advice = guard.check(check_result(item.get("command"), code).meta)
+        else:
+            return
+        if advice:
+            category, message = advice
+            if self.app:
+                self.steer(message)
+            yield Event("tool", message, {"tool": "tool_result", "guard": category})
+
+    def _drain(self, guard=None):
+        # A fresh interactive comparison has its own wall timer from construction.
+        deadline = TURN_TIMEOUT if self.session_id is not None or self._treatment and self.write else BOOT_TIMEOUT
         started = time.monotonic()
         final = ""
         question = ""
@@ -1504,6 +1600,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
             if (self.app and ev.get("method") == "item/completed") or (
                     self.is_codex and not self.app and kind == "item.completed"):
                 item = ((ev.get("params") or {}) if self.app else ev).get("item") or {}
+                yield from self._codex_advice(guard, item)
                 if item.get("type") in ("webSearch", "web_search"):
                     ok = item.get("status", "completed") == "completed" and not item.get("error")
                     yield Event("tool", "웹 작업 완료" if ok else "웹 작업 실패",
@@ -1599,7 +1696,7 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     return
                 continue
 
-            if self.is_codex:   # `exec`: the isolated explanation only
+            if self.is_codex:   # isolated `exec` session
                 if kind == "thread.started":
                     self.session_id = ev.get("thread_id") or self.session_id
                 elif kind == "item.completed" and ev.get("item", {}).get("type") == "agent_message":
@@ -1610,12 +1707,8 @@ class ChatSession(AntigravitySession, DeepSeekSession):
                     item = ev["item"]
                     yield Event("tool", str(item.get("command") or item.get("tool") or item["type"])[:120],
                                 {"tool": item["type"]})
-                elif (kind == "item.completed" and self.results is not None
-                      and ev.get("item", {}).get("type") in ("command_execution", "mcp_tool_call")):
-                    item = ev["item"]
-                    blocks = (item.get("result") or {}).get("content") or []
-                    self.results.append(str(item.get("aggregated_output") or "\n".join(
-                        str(b.get("text") or "") for b in blocks if isinstance(b, dict))))
+                elif kind == "item.completed":
+                    yield from self._exec_result(ev.get("item") or {})
                 elif kind == "turn.completed":
                     usage = ev.get("usage") or {}
                     yield Event("done", final, {

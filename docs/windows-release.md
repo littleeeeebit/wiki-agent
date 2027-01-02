@@ -13,8 +13,17 @@ from Python.org and checked against the digest pinned in `tool/build_desktop.py`
 Backend dependencies are vendored as Windows wheels. The runtime's isolated
 `._pth` excludes the developer's Python installation and user site packages.
 
-Only tracked runtime code, shared rules, skills, documentation, the fitted
-policy, and the built frontend enter the payload. Personal adapters, `.env`,
+Before staging, [provision the retained Git snapshot](development.md#preparing-evaluation-inputs)
+on the build machine. `build_desktop.stage` verifies the six installer
+blobs in `tool/eval-inputs.toml` independently of local JSON copies and
+the Git index. The payload includes `policy.json` and `relation-policy.json`
+under `eval/jev/`, `eval/jev/jev-1.14.0/` and `eval/jev/gemini-decision-2/`.
+Missing or divergent snapshot objects fail the build. The installed
+application uses these fitted resources in place, with no Git, restoration
+step or write access to its resource directory.
+
+The remaining payload includes tracked runtime code, shared rules, skills,
+documentation and the built frontend. Personal adapters, `.env`,
 `.wiki`, `raw/`, tests and developer environments are excluded. A payload hash
 inventory accompanies each build. Build a publishable installer from a clean
 commit; `--allow-dirty` exists solely for local development artifacts.

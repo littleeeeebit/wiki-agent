@@ -27,6 +27,9 @@ if ($Workspace) {
     git clone --no-local --quiet $Workspace "$Stage\repo"
     Set-Location -LiteralPath "$Stage\repo"
     if ((git rev-parse HEAD) -ne $Commit) { throw 'Test checkout differs from the requested commit' }
+    $snapshot = 'refs/tags/eval-inputs-model-overlay-opt-01-v1'
+    git fetch --quiet --no-tags origin "${snapshot}:$snapshot"
+    & $Python tool/eval_inputs.py
     rustc --version
     & $Python -m playwright install chromium
     $PSNativeCommandUseErrorActionPreference = $false

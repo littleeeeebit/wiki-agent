@@ -270,6 +270,21 @@ class Back(BaseModel):
     batch_id: str = ""
 
 
+def _editing_batch(run, body):
+    return (body.to == "edits" and body.batch_id and run["phase"] == "build"
+            and run["state"] == "stopped" and run.get("stopped"))
+
+
+def _restore_batch(candidates, batch_id):
+    # No result written yet. A captured or partially saved build must resume from its own checkpoint.
+    item = next((i for i in candidates.get("items", []) if i["state"] == "revise" and i.get("rounds")
+                 and (i.get("request") or {}).get("batch_id") == batch_id), None)
+    if not item:
+        raise HTTPException(409, "수정 상태가 바뀌었습니다. 현재 회차를 확인하세요.")
+    last = item["rounds"][-1]
+    item.update(state="done", request=last.get("request"), problems=last.get("problems", []))
+
+
 @ui_improve.router.post("/api/ui/runs/{rid}/back")
 def back(rid: str, body: Back) -> dict:
     """Keep previews when revisiting the pick, but discard the previous diagnosis."""
@@ -280,14 +295,8 @@ def back(rid: str, body: Back) -> dict:
         c = run.get("candidates") or {}
         if (repo.name, rid) in ui_improve._workers:
             raise HTTPException(409, "지금은 그 단계로 돌아갈 수 없다")
-        if body.to == "edits" and body.batch_id and run["phase"] == "build" and run["state"] == "stopped" and run.get("stopped"):
-            # No result written yet. A captured or partially saved build must resume from its own checkpoint.
-            item = next((i for i in c.get("items", []) if i["state"] == "revise" and i.get("rounds")
-                         and (i.get("request") or {}).get("batch_id") == body.batch_id), None)
-            if not item:
-                raise HTTPException(409, "수정 상태가 바뀌었습니다. 현재 회차를 확인하세요.")
-            last = item["rounds"][-1]
-            item.update(state="done", request=last.get("request"), problems=last.get("problems", []))
+        if _editing_batch(run, body):
+            _restore_batch(c, body.batch_id)
             return ui_improve.update(repo.name, rid, state="done", phase="done", stopped=None, candidates=c)
         if run.get("oneshot") or c.get("items"):
             raise HTTPException(409, "지금은 그 단계로 돌아갈 수 없다")

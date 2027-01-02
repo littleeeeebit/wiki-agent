@@ -295,18 +295,44 @@ def test_record_host_usage_joins_with_decision_calls_in_actions_and_summary(
 
 def test_work_record_turn_usage_runs_at_exit_boundary(tmp_path, monkeypatch):
     monkeypatch.setattr(decisions, "LOGS", tmp_path / "actions")
-    spec = {"repo": "proj", "id": "exit-spec", "rev": 2, "history": []}
-    run = SimpleNamespace(turn="t9", halt=threading.Event())
+    spec = {"repo": "proj", "id": "exit-spec", "rev": 2, "history": [], "refactor": {"files": ["src"]}}
+    run = SimpleNamespace(turn="t9", halt=threading.Event(), false_done_flag=False, diff_base="base",
+                          chat=SimpleNamespace(is_codex=False, model="claude-opus"))
     fake_specs = SimpleNamespace(owner=lambda p: spec)
-    work._record_turn_usage(
-        fake_specs, tmp_path, run,
+    monkeypatch.setattr(work, "diff_git", lambda _, command, *a: (
+        "src/allowed.py\0private/changed.py\0" if command == "diff" else "src2/untracked.py\0"))
+    saved = work._finish_usage(
+        tmp_path, run,
         {"model": "claude-opus", "tokens": {"in": 500, "out": 80, "cache_read": 4000}, "cost_usd": 0.02},
-        "claude", "", None,
+        fake_specs, "", True,
     )
+    row, = decisions._rows(("proj", "exit-spec"))
+    assert saved["out_of_scope_churn"] == row["call"]["out_of_scope_churn"] == 2
+    assert "private" not in json.dumps(row)
     summary = decisions.task_summary(("proj", "exit-spec"))
     assert summary["host"]["calls"] == 1
     assert summary["host"]["tokens"]["cache_read"] == 4000
     assert summary["host"]["cost_usd_known"] == pytest.approx(0.02)
+
+
+def test_failed_turn_keeps_only_closed_metrics_once_even_without_token_counts(tmp_path, monkeypatch):
+    monkeypatch.setattr(decisions, "LOGS", tmp_path / "actions")
+    spec = {"repo": "proj", "id": "failed", "rev": 2, "history": []}
+    run = SimpleNamespace(turn="turn", halt=threading.Event(), false_done_flag=False,
+                          chat=SimpleNamespace(is_codex=True, model="codex:gpt-6.1-sol"))
+    run.halt.set()
+    meta = dict(model="gpt-6.1-sol", subagent_leaf="private", reasoning_tier="private",
+                redundant_verify_ratio=float("nan"), out_of_scope_churn="private", false_done_flag="private",
+                text="private", tool_calls=-1)
+    fake = SimpleNamespace(owner=lambda _: spec)
+    for sent in (True, False):
+        work._finish_usage(tmp_path, run, meta, fake, "private", sent)
+    decisions.record_turn_usage(spec, run, {"unsent": True}, "codex", "")
+    row, = decisions._rows(("proj", "failed"))
+    assert "private" not in json.dumps(row)
+    assert row["model_profile_id"] == "codex-gpt6" and row["reasoning_tier"] == "T2"
+    assert row["cancelled"] and not row["false_done_flag"] and row["token_usage"] is None
+    assert all(row[k] is None for k in ("out_of_scope_churn", "redundant_verify_ratio", "subagent_leaf", "tool_calls"))
 
 
 # -- offline replay & threshold-fitting script ----------------------------------

@@ -29,7 +29,7 @@ from common import errorlog, is_junction
 from common.paths import RAW
 from common.budget import Budget, Cancelled
 
-from . import frontend_design_skills, omm_header, refactor_survey, repo_tools, runtime, specs, work
+from . import frontend_design_skills, omm_header, refactor_survey, repo_tools, runtime, specs, subagent_tiers, tracing, work
 from .query import _lock
 from .ui_deps import _writable as _writable, remove_tree_safe as _remove_tree, safe_internal_link
 
@@ -356,13 +356,36 @@ def turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tupl
 
 
 def _chat_for_turn(pooled_chat, where: Path, *, write: bool, system: str, role: dict,
-                   effort: str, tools: str, isolated: bool):
-    if pooled_chat is not None:
-        return pooled_chat
-    chat = ChatSession(where, write=write, bypass=False, system=system, model=role["model"] or None,
-                       effort=effort or None, tools=tools, isolated=isolated)
-    omm_header.mark_due(chat)
+                   effort: str, tools: str, isolated: bool, role_slot: str):
+    chat = pooled_chat
+    if chat is None:
+        chat = ChatSession(where, write=write, bypass=False, system=system, model=role["model"] or None,
+                           effort=effort or None, tools=tools, isolated=isolated)
+        omm_header.mark_due(chat)
+    if role_slot:
+        chat.subagent_leaf, chat.reasoning_tier = role_slot, subagent_tiers.CATALOG["ui"][role_slot].tier
     return chat
+
+
+def _publish_turn_event(w, active, chat, ev, write):
+    if w.halt.is_set():
+        active.halt.set()
+        chat.stop(active.halt)
+    active.put({"kind": ev.kind, "text": ev.text, "meta": ev.meta, "session_id": chat.id, "parent_id": None})
+    if write and ev.kind == "approval" and "answer" not in ev.meta:
+        # The session already refused a write outside `where`; what waits is an edit inside it.
+        # Codex names the same edit `fileChange`; one whose paths it never said is not checked, so not allowed.
+        tool, paths = ev.meta.get("tool"), (ev.meta.get("input") or {}).get("paths")
+        chat.answer(ev.meta["id"], tool in ("Edit", "Write") or tool == "fileChange" and bool(paths))
+
+
+def _charge_turn(w, chat, sent, tokens, usage):
+    if sent and (tokens.get("in") is None or tokens.get("out") is None):
+        partial = getattr(chat, "turn_tokens", None)
+        if isinstance(partial, dict) and partial:
+            tokens = partial
+            w.unknown = True
+    w.charge(tokens, usage)
 
 
 def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tuple = (), write: bool = False,
@@ -395,7 +418,7 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
     if w.halt.is_set():
         raise Stop("cancelled")
     chat = _chat_for_turn(pooled_chat, where, write=write, system=system, role=role,
-                          effort=effort, tools=tools, isolated=isolated)
+                          effort=effort, tools=tools, isolated=isolated, role_slot=role_slot)
     chat.tools = tools   # a write session's own default carries the shell
     # Even the no-map header asks for a code inspection, impossible in an evidence-only turn.
     if tools or write:
@@ -408,16 +431,14 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
     with _lock:
         work._runs[str(where)] = active
     final, failed, tokens, said = "", "", {}, []
+    metrics = {"model": role["model"], "subagent_leaf": role_slot}
     sent = False
     try:
         work.remember(where, "user", text)
         work.feed.put({"kind": "started", "path": str(where), "turn": active.turn})
         sent = True
         for ev in chat.say(text, active.halt, images):
-            if w.halt.is_set():
-                active.halt.set()
-                chat.stop(active.halt)
-            active.put({"kind": ev.kind, "text": ev.text, "meta": ev.meta, "session_id": chat.id, "parent_id": None})
+            _publish_turn_event(w, active, chat, ev, write)
             if ev.kind == "compaction" and ev.meta.get("phase") == "completed" and w.area in ("ui", "ui_improve"):
                 kinds = (run.get("oneshot") or {}).get("kinds") or tuple(dict.fromkeys(
                     s["kind"] for s in run.get("screens") or [] if isinstance(s, dict) and s.get("kind")))
@@ -425,32 +446,23 @@ def _turn(w: Worker, run: dict, text: str, system: str, where: Path, images: tup
                 if hasattr(chat, "steer") and chat.steer(steer_text):
                     active.put({"kind": "tool", "text": "압축 뒤 프런트엔드 디자인 스킬을 다시 넣었다",
                                 "meta": {}, "session_id": chat.id, "parent_id": None})
-            if write and ev.kind == "approval" and "answer" not in ev.meta:
-                # The session already refused a write outside `where`; what waits is an edit inside it.
-                # Codex names the same edit `fileChange`; one whose paths it never said is not checked, so not allowed.
-                tool, paths = ev.meta.get("tool"), (ev.meta.get("input") or {}).get("paths")
-                chat.answer(ev.meta["id"], tool in ("Edit", "Write") or tool == "fileChange" and bool(paths))
             if ev.kind == "progress":
                 said.append(ev.text)
             if ev.kind == "done":
                 final = ev.text
             if ev.kind in ("done", "error"):
+                metrics.update(ev.meta)
                 tokens = ev.meta.get("tokens") or {}
                 if ev.meta.get("usage_unknown"):
                     w.unknown = True
             if ev.kind == "error" or (ev.kind == "done" and ev.meta.get("error")):
                 failed = ev.text or "호스트 오류"
     finally:
-        if sent and (tokens.get("in") is None or tokens.get("out") is None):
-            partial = getattr(chat, "turn_tokens", None)
-            if isinstance(partial, dict) and partial:
-                tokens = partial
-                w.unknown = True
-        w.charge(tokens, usage)
+        _charge_turn(w, chat, sent, tokens, usage)
         if pooled_chat is None:
             chat.close()
         work.remember(where, "assistant", final, error=failed, steps=work.steps(active.events), turn=active.turn,
-                      cell=chat.id, started_at=active.started_at)
+                      cell=chat.id, started_at=active.started_at, **tracing.turn_fields(metrics))
         active.finish()
         w.active = None
         w.active_role = None

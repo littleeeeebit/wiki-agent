@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import pytest
 
 import apply
-from agent import ChatSession, antigravity, antigravity_cli
+from agent import ChatSession, antigravity, antigravity_cli, model_profiles
 from test_antigravity_leases import launch_sid, wired
 from test_antigravity_leases import owned_acl_fixture as owned_acl_fixture
 
@@ -1726,8 +1726,10 @@ def test_mcp_command_activity_tracks_start_output_and_completion(tmp_path, monke
     clock = SimpleNamespace(now=0.0)
     events = []
     monkeypatch.setattr(antigravity, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    monkeypatch.setattr(antigravity.antigravity_commands, "prepare", lambda data, args: ("echo hi", tmp_path, 60))
+    monkeypatch.setattr(antigravity.antigravity_commands, "prepare", lambda data, args: ("pytest", tmp_path, 60))
     with antigravity.Policy(tmp_path, "Bash", False, None, report=events.append if reporting else None) as policy:
+        policy.completion_check = model_profiles.GeminiCheck(tmp_path, "Files in scope: a.py")
+        (tmp_path / "a.py").touch()
         monkeypatch.setattr(policy, "_grant", lambda peer, port: policy.data)
         policy._process = SimpleNamespace(alive=lambda: True, close=lambda: None)
 
@@ -1742,9 +1744,58 @@ def test_mcp_command_activity_tracks_start_output_and_completion(tmp_path, monke
         monkeypatch.setattr(antigravity.antigravity_commands, "run", run)
         clock.now = 10
         response = policy.execute({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-            "name": "repo_command", "arguments": {"command": "echo hi"}}}, ("127.0.0.1", 1), 2)
+            "name": "repo_command", "arguments": {"command": "pytest"}}}, ("127.0.0.1", 1), 2)
         assert not response["result"]["isError"] and policy.last_activity == 30
         assert any(e.meta.get("tool") == "commandExecution" for e in events) == reporting
+        policy.completion_check.text = "Updated a.py and tests passed.\nDONE"
+        assert not policy.completion_check.missing()
+        assert not any("check" in e.meta for e in events)
+
+
+@pytest.mark.parametrize("isolated", [False, True])
+@pytest.mark.parametrize("streamed,update,followup,expected", [
+    (True, {}, {"inputTokens": 4, "outputTokens": 3}, {"in": 14, "out": 5}),
+    (True, {}, {}, {}),
+    (False, {}, {}, {}),
+    (False, {}, {"inputTokens": 4}, {"in": 14}),
+    (True, {}, {"inputTokens": 0, "cachedReadTokens": 0}, {"in": 10, "cache_read": 6}),
+    (True, {"inputTokens": 4, "outputTokens": 1}, {"outputTokens": 3}, {"in": 14, "out": 5}),
+    (True, {}, None, {}),
+])
+def test_image_followup_counts_only_fields_reported_in_every_prompt(tmp_path, isolated, streamed, update, followup, expected):
+    model = "gemini-4-neon-medium"
+    chat = ChatSession(tmp_path, model="agy:" + model, tools="Read", local_reads=True, isolated=isolated)
+    chat.usage = {"input_tokens": 99, "output_tokens": 88, "scope": "turn"}
+    policy = chat._agy_policy = SimpleNamespace(bound=True, wiring_fault="", retire=lambda: None, close=lambda: None)
+    first = {"inputTokens": 10, "outputTokens": 2, "cachedReadTokens": 6}
+    rounds = []
+
+    def prompt(text, on_update, image_blocks=(), **kwargs):
+        rounds.append(bool(image_blocks))
+        if not image_blocks:
+            policy.pending_images.append(("sample.png", {"type": "image", "data": "YWJj", "mimeType": "image/png"}))
+            if streamed:
+                on_update(dict(sessionUpdate="usage_update", usage=first))
+            return {"usage": {} if streamed else first}
+        if followup is None:
+            raise RuntimeError("Image unavailable")
+        if update:
+            on_update(dict(sessionUpdate="usage_update", usage=update))
+        on_update(dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="Ready")))
+        return {"usage": followup}
+
+    chat._agy_session = SimpleNamespace(model=model, images=True, select=lambda _: None, prompt=prompt, cancel=lambda: None)
+    try:
+        events = list(chat._say_agy("Read the sample", timeout=5))
+        assert rounds == [False, True]
+        assert events[-1].kind == ("error" if followup is None else "done")
+        assert events[-1].meta.get("tokens", {}) == expected
+        assert ("tokens" in events[-1].meta) == bool(expected)
+        assert chat.usage.get("input_tokens") == expected.get("in")
+        assert chat.usage.get("output_tokens") == expected.get("out")
+        assert policy.pending_images is None
+    finally:
+        chat.close()
 
 
 @pytest.mark.parametrize("early_close,local_reads", [(False, True), (True, False)])
@@ -2051,10 +2102,12 @@ def test_managed_execute_envelope_does_not_duplicate_executor_events_or_hide_fai
     from agent.chat_antigravity import _agy_update_events
 
     event = {"sessionUpdate": "tool_call", "kind": "execute", "title": "repo_read"}
-    assert not _agy_update_events(event, "", {}, False, managed=True)[2]
-    assert _agy_update_events(event, "", {}, False)[2][0].meta["tool"] == "execute"
+    assert not _agy_update_events(event, "", managed=True)[1]
+    assert _agy_update_events(event, "")[1][0].meta["tool"] == "execute"
     read = {**event, "kind": "other", "title": "MCP Tool repo_read"}
-    assert not _agy_update_events(read, "", {}, False, managed=True)[2]
-    assert _agy_update_events({**read, "title": "MCP Tool other"}, "", {}, False, managed=True)[2]
+    assert not _agy_update_events(read, "", managed=True)[1]
+    assert _agy_update_events({**read, "title": "MCP Tool other"}, "", managed=True)[1]
+    assert not _agy_update_events({**read, "title": "MCP Tool other"}, "", managed=True, count_tools=False)[1]
     failed = {**event, "sessionUpdate": "tool_call_update", "status": "failed"}
-    assert _agy_update_events(failed, "", {}, False, managed=True)[2][0].meta["error"]
+    assert _agy_update_events(failed, "", managed=True)[1][0].meta["error"]
+    assert _agy_update_events(failed, "", managed=True, count_tools=False)[1][0].meta["error"]

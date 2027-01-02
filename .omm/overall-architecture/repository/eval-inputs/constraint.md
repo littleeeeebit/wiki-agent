@@ -1,0 +1,1 @@
+Restoration runs strictly offline against local Git objects and refuses to overwrite conflicting local files; shallow clones must explicitly fetch refs/tags/eval-inputs-model-overlay-opt-01-v1 before running restore or tests.
