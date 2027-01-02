@@ -13,10 +13,10 @@ from main import oneshot
 from main import oneshot_critique as critique, oneshot_front as front, oneshot_front_build as build
 from main import oneshot_spec, oneshot_ui as bridge, oneshot_ui_text as design
 from main import ui_browser, ui_candidates, ui_consistency, ui_improve, ui_mockup_studio, ui_page_audit, ui_sessions
-from oneshot_fixtures import o
+from oneshot_fixtures import git, o
 from test_main import no_machine_settings  # noqa: F401
 from test_oneshot_critique import critic, ruling, said
-from test_oneshot_front import head
+from test_oneshot_front import FREQUENCY, head
 from test_oneshot_kinds_critique import kinds as mixed_run  # noqa: F401
 from test_oneshot_spec import world  # noqa: F401
 from test_oneshot_ui_reuse import PNG, _concepts_reply, _seed_board
@@ -258,6 +258,63 @@ def test_redesign_does_not_advance_to_an_untrusted_head(world, tmp_path, monkeyp
     else:
         assert response.status_code == 200 and response.json()["stage"] == "board"
     assert o()["redesign_head"] == anchor and head(world) == current
+
+
+@pytest.mark.parametrize("screen", ["unsliced", "current", "stale"])
+@pytest.mark.parametrize("dirty", [False, True])
+def test_resume_reanchors_redesign_before_adoption(world, tmp_path, monkeypatch, screen, dirty):  # noqa: F811
+    _seed_board(world, tmp_path, monkeypatch)
+    anchor = head(world)
+    oneshot_spec.saved("budget", oneshot={"redesign_head": anchor})
+    with patch.object(ui_improve, "launch") as launch:
+        front.submit_board("budget", front.Board(frequency={**FREQUENCY, "export": "never"}, first_screen="지출 기록"))
+    repo, run = launch.call_args.args
+    reply = _concepts_reply()
+    html, shot = tmp_path / "mock.html", tmp_path / "shot.png"
+    html.write_text(TOKENS + "<main>지출 기록</main>", encoding="utf-8")
+    shot.write_bytes(PNG)
+    name = reply["screens"][0]["name"]
+    item = dict(id=1, state="done", concept=reply["concepts"][0], mockups={name: str(html)},
+                shots={str(width): str(shot) for width in ui_improve.SEEN})
+    ui_improve.update(repo.name, run["id"], state="done", phase="done", screens=reply["screens"],
+                      candidates={**run["candidates"], "screens": [name], "items": [item]})
+    choice = bridge.AdoptUi(rid=run["id"], cid=1)
+
+    retry = world / "retry.txt"
+    retry.write_text("retry", encoding="utf-8")
+    current = oneshot_spec.commit("budget", world, [retry.name], "Retry screen build")
+    assert current and current != anchor
+    if screen != "unsliced":
+        lane = {"head": current if screen == "current" else anchor, "branch": oneshot.BRANCH, "gate": "pytest"}
+        oneshot_spec.saved("budget", oneshot={"screen": lane, "slices": [{"id": "S1", "status": "merged"}]})
+    with patch.object(build, "begin") as begin:
+        bridge.adopt_ui("budget", choice)
+        stopped = o()["stopped"]
+        assert o()["stage"] == "r2" and stopped["reason"] == "gate" and "[재개]" in stopped["detail"]
+        assert o()["redesign_head"] == anchor and head(world) == current
+        begin.assert_not_called()
+
+        oneshot_spec.resume("budget")
+        resumed = o()
+        assert not resumed.get("stopped") and resumed["redesign_head"] == current
+        if screen == "unsliced":
+            assert not resumed.get("screen")
+        else:
+            assert resumed["screen"] == {**lane, "head": current}
+        if dirty:
+            retry.write_text("uncommitted", encoding="utf-8")
+        bridge.adopt_ui("budget", choice)
+        if dirty:
+            begin.assert_not_called()
+            assert o()["stage"] == "r2" and o()["stopped"]["reason"] == "gate"
+            assert "커밋하지 않은 변경" in o()["stopped"]["detail"] and head(world) == current
+            assert retry.read_text(encoding="utf-8") == "uncommitted"
+            return
+        begin.assert_called_once_with("budget")
+    assert o()["stage"] == "build-front" and not o().get("redesign_head")
+    assert head(world) == o()["front_head"] and git(world, "rev-parse", "HEAD^") == current
+    files = git(world, "diff", "--name-only", current, "HEAD").splitlines()
+    assert "docs/design/frontend.md" in files and "docs/design/design-system.json" in files
 
 
 @pytest.mark.parametrize("kinds", [["android"], ["android", "desktop"]])

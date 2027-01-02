@@ -1453,15 +1453,22 @@ def _resumed_stage(repo: str, o: dict, fields: dict) -> tuple[dict | None, str |
 
 
 def _screen_head(repo: str, spec: dict, o: dict) -> tuple[dict, dict]:
-    """A screen stage stopped because its tree moved off `screen.head`: `[재개]` takes `screen.head` from the
-    worktree so the stage's check runs again on the tree as it stands."""
+    """On resume, refresh the screen and redesign heads independently before retrying approval."""
 
-    if not (o.get("screen") and o.get("stage") in oneshot_slice.SCREEN_STAGES and spec.get("worktree")):
+    if not ((o.get("screen") or o.get("redesign_head")) and o.get("stage") in oneshot_slice.SCREEN_STAGES
+            and spec.get("worktree")):
         return spec, o
     head = specs.sh(["git", "rev-parse", "HEAD"], Path(spec["worktree"]), 30).stdout.strip()
-    if not head or head == (o["screen"].get("head") or ""):
+    if not head:
         return spec, o
-    fresh = saved(repo, oneshot={"screen": {**o["screen"], "head": head}})
+    updates = {}
+    if o.get("screen") and head != (o["screen"].get("head") or ""):
+        updates["screen"] = {**o["screen"], "head": head}
+    if o.get("redesign_head") and head != o["redesign_head"]:
+        updates["redesign_head"] = head
+    if not updates:
+        return spec, o
+    fresh = saved(repo, oneshot=updates)
     return fresh, fresh["oneshot"]
 
 
@@ -1560,7 +1567,7 @@ def resume_run(repo: str, body: Resume | None, spec: dict, *, expected: dict | N
         if confirm or state.get("can_check"):
             confirmation = {"target": state["target"], "handoff_id": state["handoff_id"], "ts": time.time()}
             fields["maintenance_confirmations"] = [*(o.get("maintenance_confirmations") or []), confirmation]
-        spec, o = _screen_head(repo, spec, o)   # a screen stage's tree moved off `screen.head`: take it back
+        spec, o = _screen_head(repo, spec, o)
         o = _merge_back(repo, o)   # a lost reply while merging: the gate reads GitHub again
         started, stage = _resumed_stage(repo, o, fields)
         if started is not None:
